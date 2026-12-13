@@ -212,6 +212,8 @@ async def process_document_locally(
     filename: str,
     retrieval_mode: str,
     max_tokens: int,
+    organization_id: int | None = None,
+    created_by: str | None = None,
 ) -> dict:
     # The parser inherits no AWS/provider/database secrets from the ARQ worker.
     child_env = {

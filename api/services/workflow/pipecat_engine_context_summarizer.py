@@ -8,12 +8,6 @@ from typing import TYPE_CHECKING, Optional
 
 from loguru import logger
 from opentelemetry import trace
-
-from api.services.pipecat.tracing_config import ensure_tracing
-from api.services.workflow.agent_handoff_context import (
-    ConversationSummaryMessage,
-    HandoffMessage,
-)
 from pipecat.frames.frames import LLMContextSummaryRequestFrame
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.utils.context.llm_context_summarization import (
@@ -21,6 +15,13 @@ from pipecat.utils.context.llm_context_summarization import (
     LLMContextSummaryConfig,
 )
 from pipecat.utils.tracing.service_attributes import add_llm_span_attributes
+
+from api.services.pipecat.tracing_config import ensure_tracing
+from api.services.workflow.agent_handoff_context import (
+    ConversationSummaryMessage,
+    HandoffMessage,
+)
+from api.services.workflow.prompt_variables import CallContextMessage
 
 if TYPE_CHECKING:
     from api.services.workflow.pipecat_engine import PipecatEngine
@@ -90,7 +91,9 @@ class ContextSummarizationManager:
             # The inherited transcript stays intact across node transitions.
             # Only this agent's own conversation is eligible for compaction.
             messages = [
-                m for m in context.messages if not isinstance(m, HandoffMessage)
+                m
+                for m in context.messages
+                if not isinstance(m, (HandoffMessage, CallContextMessage))
             ]
             # Not worth summarizing if context is small
             if len(messages) <= 6:
@@ -160,8 +163,14 @@ class ContextSummarizationManager:
             # Snapshot current messages at apply-time (not request-time)
             # to preserve anything added while the summary was generating
             inherited = [m for m in context.messages if isinstance(m, HandoffMessage)]
+            pinned_values = {}
+            for message in context.messages:
+                if isinstance(message, CallContextMessage):
+                    pinned_values.update(message.values)
             current_messages = [
-                m for m in context.messages if not isinstance(m, HandoffMessage)
+                m
+                for m in context.messages
+                if not isinstance(m, (HandoffMessage, CallContextMessage))
             ]
             recent_messages = current_messages[last_index + 1 :]
 
@@ -182,6 +191,8 @@ class ContextSummarizationManager:
             new_messages = []
             if first_system_msg:
                 new_messages.append(first_system_msg)
+            if pinned_values:
+                new_messages.append(CallContextMessage(pinned_values))
             new_messages.extend(inherited)
             new_messages.append(summary)
             new_messages.extend(recent_messages)

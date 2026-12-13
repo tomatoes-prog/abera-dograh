@@ -23,12 +23,15 @@ that happened to be active when it ended.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from loguru import logger
 from opentelemetry import trace
+from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.utils.tracing.service_attributes import add_llm_span_attributes
 
 from api.errors.failure import (
     classify_exception,
@@ -45,9 +48,10 @@ from api.services.workflow.conversation_history import (
     build_conversation_history,
     has_user_turns,
 )
+from api.services.workflow.pipecat_engine_variable_extractor import (
+    ExtractionResponseError,
+)
 from api.utils.template_renderer import render_template
-from pipecat.processors.aggregators.llm_context import LLMContext
-from pipecat.utils.tracing.service_attributes import add_llm_span_attributes
 
 CALL_DISPOSITION_CONTEXT_KEY = "call_disposition"
 DISPOSITION_EXTRACTION_TRACE_NAME = "disposition_extraction"
@@ -87,7 +91,7 @@ class DispositionExtractionService:
         llm: Any = None,
         context: LLMContext,
         options: Sequence[CallDispositionOption],
-        template_context: Mapping[str, Any],
+        template_context: Mapping[str, Any] | None,
         llm_getter: Callable[[], Any] | None = None,
     ) -> None:
         # The run's extraction client is bound after the caller is connected
@@ -96,7 +100,14 @@ class DispositionExtractionService:
         self._get_llm = llm_getter if llm_getter is not None else (lambda: llm)
         self._context = context
         self._options = tuple(options)
-        self._template_context = dict(template_context)
+        # None means descriptions were rendered when the call was snapshotted.
+        self._template_context = (
+            dict(template_context) if template_context is not None else None
+        )
+
+    @property
+    def _llm(self) -> Any:
+        return self._get_llm()
 
     @property
     def _llm(self) -> Any:
@@ -108,6 +119,7 @@ class DispositionExtractionService:
         parent_context: Any = None,
         organization_id: int | None = None,
         workflow_run_id: int | None = None,
+        raise_on_error: bool = False,
     ) -> str | None:
         """Return the configured disposition supported by the conversation."""
         if not self._options or self._llm is None or self._context is None:
@@ -119,7 +131,12 @@ class DispositionExtractionService:
             return None
 
         try:
-            messages = [{"role": "user", "content": self._build_user_prompt()}]
+            messages = [
+                {
+                    "role": "user",
+                    "content": await asyncio.to_thread(self._build_user_prompt),
+                }
+            ]
             inference_context = LLMContext()
             inference_context.set_messages(messages)
             response = await self._run_inference(
@@ -129,6 +146,8 @@ class DispositionExtractionService:
             )
 
             if response is None:
+                if raise_on_error:
+                    raise ExtractionResponseError("Empty disposition response")
                 logger.warning(
                     "Disposition extractor returned no response; keeping the fallback"
                 )
@@ -136,16 +155,29 @@ class DispositionExtractionService:
 
             extracted = parse_llm_json(response)
             if not isinstance(extracted, dict):
+                if raise_on_error:
+                    raise ExtractionResponseError("Invalid disposition response")
                 logger.warning(
                     "Disposition extractor returned non-object JSON; keeping the fallback"
                 )
                 return None
 
-            return _validate_disposition(
+            if raise_on_error and "call_disposition" not in extracted:
+                raise ExtractionResponseError("Missing disposition in response")
+            disposition = _validate_disposition(
                 extracted.get(CALL_DISPOSITION_CONTEXT_KEY),
                 (option.code for option in self._options),
             )
+            if (
+                raise_on_error
+                and extracted.get("call_disposition") is not None
+                and disposition is None
+            ):
+                raise ExtractionResponseError("Unsupported disposition")
+            return disposition
         except Exception as error:
+            if raise_on_error:
+                raise
             metadata = failure_metadata_for_processor(self._llm)
             log_failure(
                 classify_exception(
@@ -168,6 +200,8 @@ class DispositionExtractionService:
                         option.description,
                         self._template_context,
                     )
+                    if self._template_context is not None
+                    else option.description
                 }
             ).model_dump()
             for option in self._options

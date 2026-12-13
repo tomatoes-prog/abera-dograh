@@ -37,7 +37,7 @@ from api.services.knowledge_base_content import (
     update_document_content,
 )
 from api.services.model_services.policy import MPSDisabledError
-from api.services.posthog_client import capture_event
+from api.services.posthog_tenant import capture_tenant_event
 from api.services.storage import storage_fs
 
 router = APIRouter(prefix="/knowledge-base", tags=["knowledge-base"])
@@ -247,14 +247,13 @@ async def process_document(
             f"with OpenAI embeddings, org {user.selected_organization_id}"
         )
 
-        capture_event(
+        await capture_tenant_event(
             distinct_id=str(user.provider_id),
             event=PostHogEvent.KNOWLEDGE_BASE_CREATED,
+            organization_id=user.selected_organization_id,
             properties={
-                "document_id": document.id,
                 "document_uuid": str(request.document_uuid),
                 "retrieval_mode": request.retrieval_mode,
-                "organization_id": user.selected_organization_id,
             },
         )
 
@@ -459,15 +458,14 @@ async def save_document_content(
         f"org {user.selected_organization_id}"
     )
 
-    capture_event(
+    await capture_tenant_event(
         distinct_id=str(user.provider_id),
         event=PostHogEvent.KNOWLEDGE_BASE_UPDATED,
+        organization_id=user.selected_organization_id,
         properties={
-            "document_id": updated.id,
             "document_uuid": updated.document_uuid,
             "retrieval_mode": updated.retrieval_mode,
             "reprocessing": updated.processing_status == "pending",
-            "organization_id": user.selected_organization_id,
         },
     )
 

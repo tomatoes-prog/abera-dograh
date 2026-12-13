@@ -26,3 +26,6 @@ pipecat/.git
 
 *.log
 .local-services/
+.uv-cache
+.uv-python
+uv-bin

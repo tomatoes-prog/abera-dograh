@@ -7,21 +7,31 @@ import re
 from typing import Any
 
 
-def parse_llm_json(raw_content: str) -> dict[str, Any]:
+def parse_llm_json(
+    raw_content: str, *, raise_on_error: bool = False
+) -> dict[str, Any] | list:
     """Parse JSON from LLM output, handling common formatting issues.
 
     Handles the following common LLM mistakes:
     1. JSON wrapped in markdown code blocks (```json ... ``` or ``` ... ```)
     2. Extra whitespace or newlines around JSON
-    3. Text before/after the JSON object
+    3. Text before/after the JSON object or array
 
     Args:
         raw_content: The raw string output from the LLM.
+        raise_on_error: Raise ValueError instead of returning a fallback value.
 
     Returns:
-        Parsed JSON as a dictionary. If parsing fails, returns {"raw": raw_content}.
+        Parsed JSON as a dictionary or list. When raise_on_error is False,
+        empty input returns {} and unparseable input returns {"raw": raw_content}.
+
+    Raises:
+        ValueError: If raise_on_error is True and the input is empty or cannot
+            be parsed as a JSON object or array.
     """
     if not raw_content or not raw_content.strip():
+        if raise_on_error:
+            raise ValueError("Empty JSON response")
         return {}
 
     content = raw_content.strip()
@@ -41,17 +51,25 @@ def parse_llm_json(raw_content: str) -> dict[str, Any]:
         if parsed is not None:
             return parsed
 
-    # Attempt 3: Find JSON object by matching braces
+    # An object inside a valid array is an element of the response.
+    object_start = content.find("{")
+    array_start = content.find("[")
+    if 0 <= array_start < object_start:
+        parsed = _extract_json_array(content, encloses=object_start)
+        if parsed is not None:
+            return parsed
+
     parsed = _extract_json_object(content)
     if parsed is not None:
         return parsed
 
-    # Attempt 4: Find JSON array by matching brackets
     parsed = _extract_json_array(content)
     if parsed is not None:
         return parsed
 
     # All attempts failed - return raw content
+    if raise_on_error:
+        raise ValueError("No JSON object or array in response")
     return {"raw": raw_content}
 
 
@@ -110,20 +128,26 @@ def _extract_json_object(content: str) -> dict[str, Any] | None:
     return _try_parse_json(json_str)
 
 
-def _extract_json_array(content: str) -> list | None:
-    """Extract a JSON array from text by finding matching brackets."""
-    # Find the first opening bracket
+def _extract_json_array(content: str, *, encloses: int | None = None) -> list | None:
+    """Extract the first valid JSON array, optionally requiring it to enclose an index."""
     start = content.find("[")
     if start == -1:
         return None
 
-    # Find matching closing bracket by counting brackets
     depth = 0
     in_string = False
     escape_next = False
-    end = -1
 
-    for i, char in enumerate(content[start:], start=start):
+    for i in range(start, len(content)):
+        char = content[i]
+        if depth == 0:
+            if encloses is not None and i >= encloses:
+                break
+            if char == "[":
+                start = i
+                depth = 1
+            continue
+
         if escape_next:
             escape_next = False
             continue
@@ -143,12 +167,9 @@ def _extract_json_array(content: str) -> list | None:
             depth += 1
         elif char == "]":
             depth -= 1
-            if depth == 0:
-                end = i
-                break
+            if depth == 0 and (encloses is None or encloses < i):
+                parsed = _try_parse_json(content[start : i + 1])
+                if isinstance(parsed, list):
+                    return parsed
 
-    if end == -1:
-        return None
-
-    json_str = content[start : end + 1]
-    return _try_parse_json(json_str)
+    return None

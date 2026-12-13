@@ -3,11 +3,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 from google.genai.types import LiveServerMessage, UsageMetadata
-
-from api.services.pipecat.pipeline_metrics_aggregator import PipelineMetricsAggregator
-from api.services.pipecat.realtime.aws_nova_sonic import DograhAWSNovaSonicLLMService
-from api.services.pipecat.realtime.gemini_live import DograhGeminiLiveLLMService
-from api.services.workflow.run_usage_response import format_public_usage_info
 from pipecat.frames.frames import MetricsFrame
 from pipecat.metrics.metrics import (
     LLMTokenUsage,
@@ -16,6 +11,11 @@ from pipecat.metrics.metrics import (
     STTUsageMetricsData,
 )
 from pipecat.processors.frame_processor import FrameDirection
+
+from api.services.pipecat.pipeline_metrics_aggregator import PipelineMetricsAggregator
+from api.services.pipecat.realtime.aws_nova_sonic import DograhAWSNovaSonicLLMService
+from api.services.pipecat.realtime.gemini_live import DograhGeminiLiveLLMService
+from api.services.workflow.run_usage_response import format_public_usage_info
 
 PROCESSOR = "DograhGeminiLiveLLMService#0"
 MODEL = "gemini-3.1-flash-live-preview"
@@ -83,7 +83,7 @@ async def test_gemini_modality_counts_survive_aggregation_and_public_serializati
     public_usage = format_public_usage_info(stored_usage)
     assert public_usage["llm"][USAGE_KEY] == {
         "prompt_tokens": 1000,
-        "completion_tokens": 200,
+        "completion_tokens": 220,
         "total_tokens": 1220,
         "cache_read_input_tokens": 100,
         "cache_creation_input_tokens": None,

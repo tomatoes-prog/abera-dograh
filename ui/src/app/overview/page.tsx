@@ -3,6 +3,7 @@
 import Link from 'next/link';
 
 import { GitHubStarBadge } from '@/components/layout/GitHubStarBadge';
+import { PageLayout } from '@/components/layout/PageLayout';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { useCopy } from "@/i18n/LocaleProvider";
@@ -15,88 +16,76 @@ export default function OverviewPage() {
     const isOSSMode = provider !== 'stack';
 
     return (
-        <div className="container mx-auto px-4 py-8">
-            <div className="max-w-4xl mx-auto">
-                {/* Welcome Card */}
-                <Card className="mb-8">
+        <PageLayout
+            title={isOSSMode ? copy("Welcome to Dograh") : copy("Welcome{value0}!", { value0: user?.displayName ? `, ${user.displayName.split(' ')[0]}` : '' })}
+            description={isOSSMode ? copy("Open source alternative to Vapi. Help us support the project by giving us a star on GitHub.") : copy("Get started with building voice AI workflows")}
+            actions={isOSSMode && <GitHubStarBadge label={copy("Star us on GitHub")} showCount source="overview_page" />}>
+            {/* Quick Actions */}
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                <Card>
                     <CardHeader>
-                        <CardTitle className="text-3xl">
-                            {isOSSMode ? (
-                                copy("Welcome to Dograh")
-                            ) : (
-                                copy("Welcome{value0}!", {value0: user?.displayName ? `, ${user.displayName.split(' ')[0]}` : ''})
-                            )}
-                        </CardTitle>
-                        <CardDescription className="text-lg mt-2">
-                            {isOSSMode ? (
-                                <>{copy("Open source alternative to Vapi. Help us support the project by giving us a star on GitHub.")}</>
-                            ) : (
-                                copy("Get started with building voice AI workflows")
-                            )}
+                        <CardTitle>{copy("Create and Manage your Voice Agents")}</CardTitle>
+                        <CardDescription>
+                            {copy("Build powerful AI Voice Agents with our visual editor")}
                         </CardDescription>
                     </CardHeader>
                     <CardContent>
-                        {isOSSMode && (
-                            <div className="mb-6">
-                                <GitHubStarBadge label={copy("Star us on GitHub")} showCount source="overview_page" />
-                            </div>
-                        )}
+                        <Button asChild>
+                            <Link href="/workflow">
+                                {copy("Go to Agents")}
+                            </Link>
+                        </Button>
                     </CardContent>
                 </Card>
 
-                {/* Quick Actions */}
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                    <Card>
-                        <CardHeader>
-                            <CardTitle>{copy("Create and Manage your Voice Agents")}</CardTitle>
-                            <CardDescription>{copy("Build powerful AI Voice Agents with our visual editor")}</CardDescription>
-                        </CardHeader>
-                        <CardContent>
-                            <Button asChild>
-                                <Link href="/workflow">{copy("Go to Agents")}</Link>
-                            </Button>
-                        </CardContent>
-                    </Card>
-
-                    <Card>
-                        <CardHeader>
-                            <CardTitle>{copy("Configure Services")}</CardTitle>
-                            <CardDescription>{copy("Set up your AI services like LLM, TTS, and STT providers")}</CardDescription>
-                        </CardHeader>
-                        <CardContent>
-                            <Button asChild variant="outline">
-                                <Link href="/model-configurations">{copy("Configure Models")}</Link>
-                            </Button>
-                        </CardContent>
-                    </Card>
-                </div>
-
-                {/* Resources Section */}
-                <Card className="mt-8">
+                <Card>
                     <CardHeader>
-                        <CardTitle>{copy("Resources")}</CardTitle>
-                        <CardDescription>{copy("Get help and learn more about Dograh")}</CardDescription>
+                        <CardTitle>{copy("Configure Services")}</CardTitle>
+                        <CardDescription>
+                            {copy("Set up your AI services like LLM, TTS, and STT providers")}
+                        </CardDescription>
                     </CardHeader>
                     <CardContent>
-                        <div className="flex flex-wrap gap-4">
-                            <Button asChild variant="outline">
-                                <a
-                                    href="https://docs.dograh.com"
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                >{copy("Documentation")}</a>
-                            </Button>
-                            <Button asChild variant="outline">
-                                <a
-                                    href="https://github.com/dograh-hq/dograh/issues"
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                >{copy("Report an Issue")}</a>
-                            </Button>
-                        </div>
+                        <Button asChild variant="outline">
+                            <Link href="/model-configurations">
+                                {copy("Configure Models")}
+                            </Link>
+                        </Button>
                     </CardContent>
                 </Card>
             </div>
-        </div>
+
+            {/* Resources Section */}
+            <Card>
+                <CardHeader>
+                    <CardTitle>{copy("Resources")}</CardTitle>
+                    <CardDescription>
+                        {copy("Get help and learn more about Dograh")}
+                    </CardDescription>
+                </CardHeader>
+                <CardContent>
+                    <div className="flex flex-wrap gap-4">
+                        <Button asChild variant="outline">
+                            <a
+                                href="https://docs.dograh.com"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                            >
+                                {copy("Documentation")}
+                            </a>
+                        </Button>
+                        <Button asChild variant="outline">
+                            <a
+                                href="https://github.com/dograh-hq/dograh/issues"
+                                target="_blank"
+                                rel="noopener noreferrer"
+                            >
+                                {copy("Report an Issue")}
+                            </a>
+                        </Button>
+                    </div>
+                </CardContent>
+            </Card>
+        </PageLayout>
     );
 }

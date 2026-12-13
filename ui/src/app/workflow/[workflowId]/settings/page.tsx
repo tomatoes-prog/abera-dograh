@@ -3,6 +3,7 @@
 import { ArrowLeft } from "lucide-react";
 import { useParams, useRouter } from "next/navigation";
 import { useEffect, useMemo, useState } from "react";
+import { toast } from "sonner";
 
 import { getWorkflowApiV1WorkflowFetchWorkflowIdGet } from "@/client/sdk.gen";
 import type { WorkflowResponse } from "@/client/types.gen";
@@ -10,6 +11,7 @@ import { FlowEdge, FlowNode } from "@/components/flow/types";
 import { PageShell } from "@/components/layout/PageShell";
 import SpinLoader from "@/components/SpinLoader";
 import { Button } from "@/components/ui/button";
+import { AGENT_SAVED_EVENT } from "@/components/workflow-builder/assistantContext";
 import { UnsavedChangesProvider, useUnsavedChangesContext } from "@/context/UnsavedChangesContext";
 import { useCopy } from "@/i18n/LocaleProvider";
 import { useAuth } from "@/lib/auth";
@@ -135,6 +137,26 @@ function WorkflowSettingsInner({
     });
     const workflowName = state.workflowName || workflow.name;
 
+    // The assistant beside this page can change the agent. Each form keeps its
+    // own copy of the saved values, so the forms start again from what is
+    // saved now instead of sending the old values back on their next save.
+    const [reloads, setReloads] = useState(0);
+    const { loadSaved } = state;
+    useEffect(() => {
+        const reload = async (event: Event) => {
+            if ((event as CustomEvent<number>).detail !== workflowId) return;
+            const response = await getWorkflowApiV1WorkflowFetchWorkflowIdGet({ path: { workflow_id: workflowId } });
+            if (response.error || !response.data) {
+                toast.error(copy("The assistant changed this agent, but this page could not load the change. Reload the page before saving here."));
+                return;
+            }
+            loadSaved(response.data);
+            setReloads(count => count + 1);
+        };
+        window.addEventListener(AGENT_SAVED_EVENT, reload);
+        return () => window.removeEventListener(AGENT_SAVED_EVENT, reload);
+    }, [workflowId, loadSaved]);
+
     return (
         <>
             {/* Sticky header */}
@@ -154,6 +176,7 @@ function WorkflowSettingsInner({
 
             <PageShell className="max-w-5xl px-6">
                 <WorkflowSettingsSections
+                    key={reloads}
                     workflowId={workflowId}
                     workflowName={workflowName}
                     workflowUuid={workflow.workflow_uuid}

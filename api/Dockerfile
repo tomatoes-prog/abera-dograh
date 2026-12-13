@@ -33,7 +33,7 @@ RUN python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
 # Avoid the upstream webrtc extra, which also installs OpenCV for video.
 RUN --mount=type=bind,source=pipecat,target=/tmp/pipecat,rw \
     --mount=type=cache,target=/root/.cache/uv \
-    uv pip install '/tmp/pipecat[cartesia,deepgram,openai,elevenlabs,groq,google,azure,sarvam,soundfile,silero,speechmatics,openrouter,camb,mcp,inworld,smallest,aws-nova-sonic]'
+    uv pip install '/tmp/pipecat[cartesia,deepgram,openai,elevenlabs,groq,google,azure,sarvam,soundfile,silero,webrtc,speechmatics,openrouter,camb,mcp,inworld,smallest,aws-nova-sonic]'
 
 # Strip cache files, test/example dirs, and type stubs from the venv
 RUN uv pip uninstall pip setuptools || true
@@ -106,8 +106,8 @@ COPY --from=ffmpeg-static /out/bin/ffmpeg /usr/local/bin/ffmpeg
 COPY --from=ffmpeg-static /out/bin/ffprobe /usr/local/bin/ffprobe
 COPY --from=ffmpeg-static /out/licenses /usr/share/licenses/ffmpeg
 
-# Node.js 22 binary only (ts_validator subprocess needs node >=22.6 for
-# native TypeScript stripping; see api/mcp_server/ts_bridge.py). python:3.13-slim
+# Node.js 22 binary only (ts_validator subprocess needs node >=22.18 to run
+# TypeScript files directly; see api/mcp_server/ts_bridge.py). python:3.13-slim
 # already provides libstdc++6, libgcc-s1, and ca-certificates that node needs.
 COPY --from=ts-deps /ts_validator/node-runtime /usr/local/bin/node
 
@@ -183,6 +183,10 @@ COPY api/load_tests ./api/load_tests
 COPY api/conftest.py api/pytest.ini ./api/
 COPY sdk/python/src ./sdk/python/src
 COPY sdk/typescript ./sdk/typescript
+COPY scripts/dev.py ./scripts/dev.py
+COPY .devcontainer/Dockerfile ./.devcontainer/Dockerfile
+COPY scripts/setup_requirements.sh ./scripts/setup_requirements.sh
+COPY scripts/setup_requirements.ps1 ./scripts/setup_requirements.ps1
 COPY pipecat/src/pipecat/tests /opt/venv/lib/python3.13/site-packages/pipecat/tests
 USER dograh
 

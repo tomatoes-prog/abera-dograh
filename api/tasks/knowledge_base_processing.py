@@ -193,6 +193,8 @@ async def process_knowledge_base_document(
             filename=filename,
             retrieval_mode=retrieval_mode,
             max_tokens=max_tokens,
+            organization_id=document.organization_id,
+            created_by=created_by_provider_id,
         )
 
         docling_metadata = processing_result.get("docling_metadata", {})

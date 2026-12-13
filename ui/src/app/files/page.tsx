@@ -3,8 +3,8 @@
 import { ExternalLink, Upload } from "lucide-react";
 import { useEffect, useState } from "react";
 
+import { PageLayout, PageSection } from "@/components/layout/PageLayout";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import {
     Dialog,
     DialogContent,
@@ -40,40 +40,29 @@ export default function FilesPage() {
 
     if (loading || !user) {
         return (
-            <div className="container mx-auto px-4 py-8">
+            <PageLayout title={copy("Knowledge Base Files")}>
                 <div className="space-y-4">
                     <Skeleton className="h-12 w-64" />
                     <Skeleton className="h-64 w-full" />
                 </div>
-            </div>
+            </PageLayout>
         );
     }
 
     return (
-        <div className="container mx-auto px-4 py-8">
-            <div className="mb-8">
-                <h1 className="text-3xl font-bold mb-2">{copy("Knowledge Base Files")}</h1>
-                <p className="text-muted-foreground">{copy("Upload and manage documents for your voice agents to reference.")}{" "}
-                    <a href="https://docs.dograh.com/voice-agent/knowledge-base" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 underline">{copy("Learn more ")}<ExternalLink className="h-3 w-3" />
-                    </a>
-                </p>
-            </div>
+        <PageLayout title={copy("Knowledge Base Files")} description={<>{copy("Upload and manage documents for your voice agents to reference.")}{" "}
+            <a href="https://docs.dograh.com/voice-agent/knowledge-base" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 underline">
+                {copy("Learn more ")}<ExternalLink className="h-3 w-3" />
+            </a></>}>
 
-            <Card>
-                <CardHeader>
-                    <div className="flex justify-between items-center">
-                        <div>
-                            <CardTitle>{copy("Your Documents")}</CardTitle>
-                            <CardDescription>{copy("Documents shared across all agents in your organization")}</CardDescription>
-                        </div>
-                        <Button onClick={() => setIsUploadOpen(true)}>
-                            <Upload className="w-4 h-4 mr-2" />{copy("Upload Document")}</Button>
-                    </div>
-                </CardHeader>
-                <CardContent>
-                    <DocumentList refreshTrigger={refreshKey} />
-                </CardContent>
-            </Card>
+            <PageSection title={copy("Your Documents")}
+                description={copy("Documents shared across all agents in your organization")}
+                actions={<Button onClick={() => setIsUploadOpen(true)}>
+                    <Upload className="w-4 h-4 mr-2" />
+                    {copy("Upload Document")}
+                </Button>}>
+                <DocumentList refreshTrigger={refreshKey} />
+            </PageSection>
 
             <Dialog open={isUploadOpen} onOpenChange={setIsUploadOpen}>
                 <DialogContent>
@@ -84,6 +73,6 @@ export default function FilesPage() {
                     <DocumentUpload onUploadSuccess={handleUploadSuccess} />
                 </DialogContent>
             </Dialog>
-        </div>
+        </PageLayout>
     );
 }

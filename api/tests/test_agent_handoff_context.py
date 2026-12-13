@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from pipecat.processors.aggregators.llm_context import LLMContext
 
 from api.services.workflow.agent_handoff_context import (
     HANDOFF_CONTEXT_PREFIX,
@@ -17,7 +18,6 @@ from api.services.workflow.agent_handoff_context import (
 from api.services.workflow.pipecat_engine_context_summarizer import (
     ContextSummarizationManager,
 )
-from pipecat.processors.aggregators.llm_context import LLMContext
 
 
 def handoff(context, source="English"):
@@ -271,9 +271,11 @@ def test_caller_text_that_looks_like_a_handoff_is_still_caller_speech():
     ],
     ids=["openai", "anthropic", "gemini"],
 )
-def test_provider_conversion_keeps_one_user_message(module_name, class_name, kwargs):
+async def test_provider_conversion_keeps_one_user_message(
+    module_name, class_name, kwargs
+):
     module = pytest.importorskip(
-        f"pipecat.adapters.services.{module_name}", exc_type=ImportError
+        f"pipecat.adapters.llm.services.{module_name}", exc_type=ImportError
     )
     adapter = getattr(module, class_name)()
     source = LLMContext(
@@ -284,7 +286,7 @@ def test_provider_conversion_keeps_one_user_message(module_name, class_name, kwa
     )
     context = LLMContext(messages=[handoff(source, "English")])
     original = deepcopy(context.messages)
-    params = adapter.get_llm_invocation_params(
+    params = await adapter.get_llm_invocation_params(
         context, system_instruction="You are the Portuguese agent.", **kwargs
     )
     messages = [

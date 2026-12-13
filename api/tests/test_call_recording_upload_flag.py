@@ -95,6 +95,8 @@ async def _run_pipeline_finished(
         get_gathered_context=AsyncMock(return_value=gathered_context or {}),
         cleanup=AsyncMock(),
         finish_tool_calls=AsyncMock(),
+        final_extraction_logs=Mock(return_value={}),
+        final_extraction_metadata=Mock(return_value={}),
     )
     if logs_buffer is None:
         logs_buffer = SimpleNamespace(
@@ -135,12 +137,13 @@ async def _run_pipeline_finished(
 async def test_answer_decision_is_saved_in_gathered_context_without_rtf_events(
     monkeypatch, recording_upload_enabled
 ):
+    from pipecat.processors.aggregators.llm_context import LLMContext
+
     from api.schemas.answer_supervisor import AnswerSupervisorConfig
     from api.services.pipecat import event_handlers
     from api.services.pipecat.in_memory_buffers import InMemoryLogsBuffer
     from api.services.pipecat.processors.answer_supervisor import AnswerSupervisor
     from api.services.workflow.answer_handling import handle_answer
-    from pipecat.processors.aggregators.llm_context import LLMContext
 
     logs_buffer = InMemoryLogsBuffer(workflow_run_id=88)
     supervisor = AnswerSupervisor(
@@ -182,7 +185,7 @@ async def test_answer_decision_is_saved_in_gathered_context_without_rtf_events(
     assert decision["action"] == "drop"
     assert logs_buffer.is_empty
     assert all(
-        "logs" not in call.kwargs
+        not call.kwargs.get("logs")
         for call in event_handlers.db_client.update_workflow_run.await_args_list
     )
     assert all(

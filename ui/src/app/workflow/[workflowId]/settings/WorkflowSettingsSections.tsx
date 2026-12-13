@@ -52,6 +52,7 @@ import {
     normalizeCallDispositions,
     validateCallDispositionRows,
 } from "./components/CallDispositionEditor";
+import { PromptCachingSection } from "./components/PromptCachingSection";
 
 
 // ---------------------------------------------------------------------------
@@ -64,6 +65,7 @@ const PUBLISH_WORKFLOW_REMINDER = "Publish the agent to apply the changes.";
 const NAV_ITEMS = [
     { id: "general", label: "General", icon: Settings },
     { id: "models", label: "Model Configuration", icon: Brain },
+    { id: "prompt-caching", label: "Prompt Caching", icon: Brain },
     { id: "variables", label: "Template Variables", icon: Variable },
     { id: "dictionary", label: "Dictionary", icon: BookA },
     { id: "voicemail", label: "Voicemail & Screening", icon: PhoneOff },
@@ -1452,6 +1454,7 @@ export function WorkflowSettingsSections({
                                 />
                             )}
 
+                            {show("prompt-caching") && <PromptCachingSection workflowConfigurations={resolved} onSave={value => saveWorkflowConfigurations(value, workflowName)} />}
                             {show("variables") && (
                                 <TemplateVariablesSection
                                     templateContextVariables={templateContextVariables}

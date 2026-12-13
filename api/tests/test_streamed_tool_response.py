@@ -6,9 +6,6 @@ from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
-
-from api.services.workflow.pipecat_engine import PipecatEngine
-from api.tests import test_realtime_conversation_contract as contract
 from pipecat.clocks.system_clock import SystemClock
 from pipecat.frames.frames import (
     BotStartedSpeakingFrame,
@@ -21,6 +18,9 @@ from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessorSetup
 from pipecat.services.openai.live import events
 from pipecat.utils.asyncio.task_manager import TaskManager
+
+from api.services.workflow.pipecat_engine import PipecatEngine
+from api.tests import test_realtime_conversation_contract as contract
 
 realtime_service = contract.realtime_service
 pytestmark = [
@@ -81,7 +81,11 @@ async def response_done(service, status="completed", *, response_id="response-1"
                     output=[],
                     status_details={"error": {"message": "test failure"}},
                     usage=SimpleNamespace(
-                        input_tokens=0, output_tokens=0, total_tokens=0
+                        input_tokens=0,
+                        output_tokens=0,
+                        total_tokens=0,
+                        input_token_details=None,
+                        output_token_details=None,
                     ),
                 ),
             )
