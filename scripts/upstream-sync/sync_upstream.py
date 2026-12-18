@@ -171,7 +171,8 @@ def load_telegram_config() -> tuple[str, str, str] | None:
         ).expanduser()
         values: dict[str, str] = {}
         if env_file.is_file():
-            for raw in env_file.read_text(encoding="utf-8").splitlines():
+            # utf-8-sig tolerates the BOM that PowerShell's Set-Content adds.
+            for raw in env_file.read_text(encoding="utf-8-sig").splitlines():
                 line = raw.strip()
                 if not line or line.startswith("#") or "=" not in line:
                     continue

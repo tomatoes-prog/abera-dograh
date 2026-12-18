@@ -329,6 +329,30 @@ class PureHelperTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             sync.parse_muse_result("sin json aqui")
 
+    def test_telegram_env_with_bom_parses(self) -> None:
+        # PowerShell Set-Content -Encoding utf8 writes a BOM + CRLF.
+        with tempfile.TemporaryDirectory() as tmp:
+            env_file = Path(tmp) / "telegram.env"
+            env_file.write_bytes(
+                b"\xef\xbb\xbfTELEGRAM_BOT_TOKEN=tok123\r\nTELEGRAM_CHAT_ID=42\r\n"
+            )
+            saved = {
+                k: os.environ.pop(k, None)
+                for k in ("TELEGRAM_BOT_TOKEN", "TELEGRAM_CHAT_ID")
+            }
+            os.environ["SYNC_TELEGRAM_ENV"] = str(env_file)
+            try:
+                config = sync.load_telegram_config()
+            finally:
+                del os.environ["SYNC_TELEGRAM_ENV"]
+                for key, value in saved.items():
+                    if value is not None:
+                        os.environ[key] = value
+            self.assertIsNotNone(config)
+            token, chat_id, _base = config
+            self.assertEqual(token, "tok123")
+            self.assertEqual(chat_id, "42")
+
     def test_redact_secrets_masks_credentials(self) -> None:
         token = "123456789:" + "A" * 35
         text = f"token {token} ghp_" + "b" * 30 + " y Bearer abc.def.ghi"
