@@ -10,11 +10,6 @@ import pytest
 from loguru import logger
 from openai import AuthenticationError, RateLimitError
 from openai.types.chat import ChatCompletionChunk
-
-from api.schemas.llm_fallback import ErrorCondition, NoOutputCondition
-from api.services.pipecat.fallback_llm import FallbackLLMProcessor, FallbackRoute
-from api.services.pipecat.service_factory import create_llm_service_from_provider
-from api.tests.test_fallback_llm_processor import Capture, Stream, chunk, generate
 from pipecat.clocks.system_clock import SystemClock
 from pipecat.frames.frames import ErrorFrame, StartFrame
 from pipecat.pipeline.pipeline import Pipeline
@@ -23,6 +18,11 @@ from pipecat.processors.aggregators.llm_response_universal import LLMAssistantAg
 from pipecat.processors.frame_processor import FrameProcessorSetup
 from pipecat.services.settings import LLMSettings
 from pipecat.utils.asyncio.task_manager import TaskManager
+
+from api.schemas.llm_fallback import ErrorCondition, NoOutputCondition
+from api.services.pipecat.fallback_llm import FallbackLLMProcessor, FallbackRoute
+from api.services.pipecat.service_factory import create_llm_service_from_provider
+from api.tests.test_fallback_llm_processor import Capture, Stream, chunk, generate
 
 
 def openai_chunk(content=None, *, tools=None, role=None):
@@ -141,7 +141,9 @@ async def test_openai_role_metadata_does_not_win_or_disable_slow_fallback(monkey
         backup = Stream(chunk("Gemini answer"))
         h.install(0, primary)
         h.install(1, backup)
-        assert await generate(h) == ["Gemini answer"]
+        # The spoken-tool guard may hold a final lexical token until EOF;
+        # fallback correctness depends on the winning text, not frame boundaries.
+        assert "".join(await generate(h)) == "Gemini answer"
         assert primary.closed.is_set() and backup.closed.is_set()
         assert h.llm.fallback_metrics == {"started": 1, "won": 1}
 
@@ -377,8 +379,8 @@ async def test_bedrock_tool_boundary_wins_without_gemini_info_frame(monkeypatch)
                 {"contentBlockStop": {"contentBlockIndex": 0}},
             ),
         )
-        from pipecat.adapters.schemas.function_schema import FunctionSchema
-        from pipecat.adapters.schemas.tools_schema import ToolsSchema
+        from pipecat.adapters.llm.schemas.function_schema import FunctionSchema
+        from pipecat.adapters.llm.schemas.tools_schema import ToolsSchema
 
         context = LLMContext(
             messages=[{"role": "user", "content": "book"}],

@@ -16,8 +16,9 @@ exercised against a live cluster.
 cd deploy/helm/dograh
 
 # Install with defaults (all internal deps, Gateway API exposure).
-# The bundled Postgres/Redis are in-chart manifests on official upstream
-# images — no `helm dependency` / subchart pull step needed.
+# The bundled Postgres/Redis/MinIO are in-chart manifests (official Postgres and
+# Redis images, dograh's MinIO build) — no `helm dependency` / subchart pull step
+# needed.
 helm install dograh . \
   --set storage.s3.bucket=your-private-dograh-bucket \
   --set secrets.ossJwtSecret="$(openssl rand -hex 32)" \
@@ -77,9 +78,15 @@ silent. Each is exposed in `values.yaml` for operator override.
 - **Singleton replica counts: hard-coded.** No `replicaCount` knob
   exposed on ari-manager / campaign-orchestrator. Prevents accidental
   `kubectl scale` corrupting in-memory dedup state.
-- **Private S3 storage.** Supply an existing bucket and workload IAM role.
-  The application issues temporary signed reads; there is no public file route.
-- **NetworkPolicy: not in v1.** TODO below.
+- **MinIO browser exposure: shared host, path prefix `/voice-audio/`.**
+  Mirrors current nginx behavior. Operators wanting a separate
+  hostname can override by editing `httproute-minio.yaml` or
+  `ingress.yaml` post-install.
+- **Backend egress policy.** Set `workloadEgress` to Kubernetes NetworkPolicy
+  egress rules for web, ARQ, campaign and ARI pods. Configure the CNI to enforce
+  the policy. Allow UDP and TCP port 53 to the DNS resolver your pods use,
+  along with the private dependencies your installation uses. An empty
+  list omits the policy.
 - **ServiceMonitor / Prometheus: not in v1.** TODO below.
 - **TURN TLS (turns://): not in v1.** Original docker-compose exposed
   port 5349 but never wired certs. Chart scopes v1 to plain TURN.
@@ -101,8 +108,6 @@ volume. The remaining `/tmp` uses (`audio_file_cache.py`,
   HA. Until then, replicas remain hard-coded to 1.
 - **Connection-count HPA metric.** Expose active WS sessions per pod
   (Prometheus or KEDA) and replace CPU/memory HPA target.
-- **NetworkPolicy.** Add default-deny + explicit egress to Postgres,
-  Redis, S3, and (for ari-manager) Asterisk.
 - **ServiceMonitor.** First-class Prometheus integration once
   observability stack is selected.
 - **TURN TLS (turns://).** Wire certificate paths through coturn config

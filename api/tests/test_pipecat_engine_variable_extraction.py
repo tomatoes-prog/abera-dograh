@@ -16,13 +16,6 @@ from typing import Any, Dict, List
 from unittest.mock import AsyncMock, patch
 
 import pytest
-
-from api.services.workflow.pipecat_engine import PipecatEngine
-from api.services.workflow.pipecat_engine_variable_extractor import (
-    VariableExtractionManager,
-)
-from api.services.workflow.workflow_graph import WorkflowGraph
-from api.tests.pipecat_test_utils import run_engine_test_pipeline
 from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker
 from pipecat.processors.aggregators.llm_context import LLMContext
@@ -30,9 +23,16 @@ from pipecat.processors.aggregators.llm_response_universal import (
     LLMAssistantAggregatorParams,
     LLMContextAggregatorPair,
 )
-from pipecat.tests import MockLLMService, MockTTSService
 from pipecat.tests.mock_transport import MockTransport
 from pipecat.transports.base_transport import TransportParams
+
+from api.services.workflow.pipecat_engine import PipecatEngine
+from api.services.workflow.pipecat_engine_variable_extractor import (
+    VariableExtractionManager,
+)
+from api.services.workflow.workflow_graph import WorkflowGraph
+from api.tests.pipecat_test_utils import run_engine_test_pipeline
+from pipecat.tests import MockLLMService, MockTTSService
 
 
 class TestVariableExtractionDuringTransitions:
@@ -245,7 +245,9 @@ async def test_extraction_uses_dedicated_llm(simple_workflow: WorkflowGraph):
     """Extraction must not fall back to the conversational LLM when one is supplied."""
     conversation_llm = SimpleNamespace(run_inference=AsyncMock())
     extraction_llm = SimpleNamespace(
-        run_inference=AsyncMock(return_value='{"user_intent": "support"}'),
+        run_inference=AsyncMock(
+            return_value='Resolved {{user_intent}}: {"user_intent": "support"}'
+        ),
         model_name="variable-extraction-model",
     )
     context = LLMContext(messages=[{"role": "user", "content": "I need help"}])

@@ -8,7 +8,7 @@ from fastapi import HTTPException
 from api.services.configuration.ai_model_configuration import (
     get_resolved_ai_model_configuration,
 )
-from api.services.configuration.options.sarvam import SARVAM_V2_VOICES, SARVAM_V3_VOICES
+from api.services.configuration.options.sarvam import SARVAM_V3_VOICES, SARVAM_V4_VOICES
 from api.utils.url_security import validate_user_configured_service_url
 
 
@@ -84,7 +84,7 @@ async def get_direct_voices(
             "Elige un proveedor propio; los servicios de Dograh están desactivados.",
         )
     if provider == "sarvam":
-        names = SARVAM_V3_VOICES if model == "bulbul:v3" else SARVAM_V2_VOICES
+        names = SARVAM_V3_VOICES if model == "bulbul:v3" else SARVAM_V4_VOICES
         return {
             "provider": provider,
             **filter_catalogue(

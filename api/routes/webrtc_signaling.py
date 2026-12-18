@@ -25,6 +25,8 @@ from aiortc import RTCIceServer
 from aiortc.sdp import candidate_from_sdp
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect
 from loguru import logger
+from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
+from pipecat.utils.run_context import set_current_org_id, set_current_run_id
 from starlette.websockets import WebSocketState
 
 from api.constants import (
@@ -49,7 +51,8 @@ from api.routes.turn_credentials import (
     TURN_SECRET,
     generate_turn_credentials,
 )
-from api.services.auth.depends import get_user_ws
+from api.services.authz.context import require_ws
+from api.services.authz.permissions import Perm
 from api.services.call_concurrency import (
     CallConcurrencyLimitError,
     WorkflowRunSlotAlreadyBoundError,
@@ -62,8 +65,6 @@ from api.services.pipecat.ws_sender_registry import (
 )
 from api.services.quota_service import authorize_workflow_run_start
 from api.services.workflow.embed_session_service import validate_embed_origin
-from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
-from pipecat.utils.run_context import set_current_org_id, set_current_run_id
 
 router = APIRouter(prefix="/ws")
 
@@ -875,7 +876,7 @@ async def signaling_websocket(
     websocket: WebSocket,
     workflow_id: int,
     workflow_run_id: int,
-    user: UserModel = Depends(get_user_ws),
+    user: UserModel = Depends(require_ws(Perm.CALLS_CREATE)),
 ):
     """WebSocket endpoint for WebRTC signaling with ICE trickling."""
     if not user.selected_organization_id:

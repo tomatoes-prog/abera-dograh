@@ -30,6 +30,7 @@ import type {
   PhoneNumberResponse,
   TelephonyConfigurationDetail,
 } from "@/client/types.gen";
+import { PageShell } from "@/components/layout/PageShell";
 import { ConfigFormDialog } from "@/components/telephony/ConfigFormDialog";
 import { PhoneNumberDialog } from "@/components/telephony/PhoneNumberDialog";
 import { SetupChecklistCard } from "@/components/telephony/SetupChecklistCard";
@@ -230,26 +231,20 @@ export default function TelephonyConfigurationDetailPage() {
           path: { config_id: config.id },
         },
       );
-      if (res.error) throw new Error(apiErrorMessage(res.error, copy));
+      if (res.error) throw new Error(copy(apiErrorMessage(res.error, copy)));
       const outcome = res.data;
       const created = outcome?.created.length ?? 0;
       const updated = outcome?.updated.length ?? 0;
       const skipped = outcome?.skipped ?? [];
       const missing = outcome?.missing_at_provider ?? [];
-      const parts = [
-        `${created} added`,
-        `${updated} refreshed`,
-        ...(skipped.length > 0 ? [`${skipped.length} skipped`] : []),
-      ];
-      toast.success(copy("Numbers refreshed: {value0}", {value0: parts.join(", ")}));
+      const parts = [copy("{value0} added", { value0: created }), copy("{value0} refreshed", { value0: updated }), ...(skipped.length > 0 ? [copy("{value0} skipped", { value0: skipped.length })] : [])];
+      toast.success(copy("Numbers refreshed: {value0}", { value0: parts.join(", ") }));
       for (const s of skipped) {
-        toast.warning(copy("{value0} skipped: {value1}", {value0: s.address, value1: s.reason}));
+        toast.warning(copy("{value0} skipped: {value1}", { value0: s.address, value1: s.reason }));
       }
       if (missing.length > 0) {
         toast.warning(
-          copy("{value0} number{value1} no longer listed by the provider: {value2}", {value0: missing.length, value1: missing.length === 1 ? " is" : "s are", value2: missing
-            .map((n) => n.address)
-            .join(", ")}),
+          missing.length === 1 ? copy("{value0} number is no longer listed by the provider: {value1}", { value0: missing.length, value1: missing.map((n) => n.address).join(", ") }) : copy("{value0} numbers are no longer listed by the provider: {value1}", { value0: missing.length, value1: missing.map((n) => n.address).join(", ") }),
         );
       }
       fetchAll();
@@ -284,26 +279,27 @@ export default function TelephonyConfigurationDetailPage() {
 
   if (loading) {
     return (
-      <div className="container mx-auto px-4 py-8 space-y-3">
+      <PageShell className="space-y-3">
         <Skeleton className="h-10 w-1/3" />
         <Skeleton className="h-32 w-full" />
         <Skeleton className="h-64 w-full" />
-      </div>
+      </PageShell>
     );
   }
 
   if (!config) {
     return (
-      <div className="container mx-auto px-4 py-8">
+      <PageShell>
         <Button variant="ghost" onClick={() => router.push("/telephony-configurations")}>
-          <ArrowLeft className="h-4 w-4 mr-2" />{copy(" Back")}</Button>
+          <ArrowLeft className="h-4 w-4 mr-2" />{copy(" Back")}
+        </Button>
         <p className="mt-4 text-muted-foreground">{copy("Configuration not found.")}</p>
-      </div>
+      </PageShell>
     );
   }
 
   return (
-    <div className="container mx-auto px-4 py-8 space-y-6">
+    <PageShell className="space-y-6">
       <div>
         <Link
           href="/telephony-configurations"
@@ -694,6 +690,6 @@ export default function TelephonyConfigurationDetailPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </div>
+    </PageShell>
   );
 }

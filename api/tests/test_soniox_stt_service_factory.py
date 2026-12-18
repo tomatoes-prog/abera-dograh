@@ -1,6 +1,8 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from pipecat.services.settings import NOT_GIVEN
+from pipecat.transcriptions.language import Language
 from pydantic import TypeAdapter
 
 from api.services.configuration.options import SONIOX_STT_LANGUAGES, SONIOX_STT_MODELS
@@ -14,8 +16,6 @@ from api.services.pipecat.service_factory import (
     create_stt_service,
     stt_uses_external_turns,
 )
-from pipecat.services.settings import NOT_GIVEN
-from pipecat.transcriptions.language import Language
 
 
 def _audio_config() -> AudioConfig:
@@ -39,9 +39,9 @@ def test_soniox_stt_configuration_exposes_defaults_and_languages():
     ]
 
     assert config.provider == ServiceProviders.SONIOX
-    assert config.model == "stt-rt-v5"
+    assert config.model == "stt-rt-v6"
     assert config.language == "multi"
-    assert SONIOX_STT_MODELS == ("stt-rt-v5",)
+    assert SONIOX_STT_MODELS == ("stt-rt-v6",)
     assert "multi" in SONIOX_STT_LANGUAGES
     assert "hi" in SONIOX_STT_LANGUAGES
     assert language_schema["examples"] == list(SONIOX_STT_LANGUAGES)
@@ -67,7 +67,7 @@ def test_soniox_stt_uses_local_turns_with_language_hint():
     assert kwargs["api_key"] == "test-key"
     assert kwargs["sample_rate"] == 16000
     assert kwargs["vad_force_turn_endpoint"] is True
-    assert kwargs["settings"].model == "stt-rt-v5"
+    assert kwargs["settings"].model == "stt-rt-v6"
     assert kwargs["settings"].language_hints == [Language.HI]
 
 

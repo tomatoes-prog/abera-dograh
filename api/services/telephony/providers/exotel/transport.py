@@ -2,15 +2,15 @@
 
 from fastapi import WebSocket
 from loguru import logger
+from pipecat.transports.websocket.fastapi import (
+    FastAPIWebsocketParams,
+    FastAPIWebsocketTransport,
+)
 
 from api.services.pipecat.audio_config import AudioConfig
 from api.services.pipecat.audio_mixer import build_audio_out_mixer
 from api.services.pipecat.transport_params import realtime_param_overrides
 from api.services.telephony.factory import load_credentials_for_transport
-from pipecat.transports.websocket.fastapi import (
-    FastAPIWebsocketParams,
-    FastAPIWebsocketTransport,
-)
 
 from .serializers import ExotelFrameSerializer
 
@@ -40,8 +40,8 @@ async def create_transport(
         stream_sid=stream_sid,
         call_sid=call_sid,
         params=ExotelFrameSerializer.InputParams(
-            exotel_sample_rate=8000,
-            sample_rate=audio_config.pipeline_sample_rate,
+            audio_in_sample_rate=8000,
+            audio_out_sample_rate=8000,
         ),
     )
 

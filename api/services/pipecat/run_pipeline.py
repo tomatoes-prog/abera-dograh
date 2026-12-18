@@ -4,16 +4,21 @@ from typing import Optional
 from fastapi import HTTPException
 from loguru import logger
 
+from api.constants import AGENT_NOT_STARTED_DISPOSITION
 from api.db import db_client
 from api.enums import WorkflowRunMode
 from api.errors.failure import mark_failure_reported
-from api.schemas.answer_supervisor import resolve_answer_supervisor_config
+from api.schemas.answer_supervisor import (
+    resolve_answer_supervisor_config,
+    resolve_listening_window_ms,
+)
 from api.schemas.workflow_configurations import (
     DEFAULT_MAX_CALL_DURATION_SECONDS,
     DEFAULT_MAX_USER_IDLE_TIMEOUT_SECONDS,
     DEFAULT_SMART_TURN_STOP_SECS,
     DEFAULT_TURN_START_MIN_WORDS,
     DEFAULT_TURN_START_STRATEGY,
+    PromptVariablesConfiguration,
     WorkflowConfigurationDefaults,
 )
 from api.services.call_concurrency import call_concurrency
@@ -35,6 +40,7 @@ from api.services.pipecat.agent_runtime_factory import (
     AgentRuntimeFactory,
 )
 from api.services.pipecat.audio_config import AudioConfig, create_audio_config
+from api.services.pipecat.call_opening import OpeningInputGate
 from api.services.pipecat.event_handlers import (
     register_audio_data_handler,
     register_event_handlers,
@@ -86,7 +92,10 @@ from api.services.workflow.answer_classification_service import (
     AnswerClassificationService,
 )
 from api.services.workflow.dto import ReactFlowDTO
-from api.services.workflow.initial_context import merge_external_initial_context
+from api.services.workflow.initial_context import (
+    merge_external_initial_context,
+    run_template_context,
+)
 from api.services.workflow.pipecat_engine import PipecatEngine
 from api.services.workflow.workflow_graph import WorkflowGraph
 from pipecat.audio.turn.smart_turn.base_smart_turn import SmartTurnParams
@@ -102,7 +111,6 @@ from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
 from pipecat.turns.user_mute import (
     CallbackUserMuteStrategy,
     FunctionCallUserMuteStrategy,
-    MuteUntilFirstBotCompleteUserMuteStrategy,
 )
 from pipecat.turns.user_start import (
     ExternalUserTurnStartStrategy,
@@ -147,6 +155,8 @@ def _create_answer_supervisor(
     )
     if config is None:
         return None
+    if not config.enabled:
+        return AnswerSupervisor(config, context=context)
     # Private inference uses its own service and fixed subtype instructions.
     if voicemail_config.get("use_workflow_llm", True):
         classifier_llm = create_llm_service(
@@ -169,13 +179,23 @@ def _create_answer_supervisor(
     return AnswerSupervisor(config, context=context, classify=classifier.classify)
 
 
+def _create_opening_input_gate(start_node, audio_buffer):
+    # The downstream aggregator cannot detect speech while this gate retains
+    # realtime audio. Cascade calls keep aggregation live behind an inference gate.
+    window_ms = resolve_listening_window_ms(start_node)
+    return OpeningInputGate(
+        capture_audio=audio_buffer.capture_opening_audio,
+        vad=SileroVADAnalyzer(params=VADParams(stop_secs=0.2))
+        if window_ms > 0
+        else None,
+    )
+
+
 def _create_user_mute_strategies(engine, answer_supervisor):
     strategies = [
         FunctionCallUserMuteStrategy(),
         CallbackUserMuteStrategy(should_mute_callback=engine.should_mute_user),
     ]
-    if answer_supervisor is None and getattr(engine, "_is_realtime", False):
-        strategies.insert(0, MuteUntilFirstBotCompleteUserMuteStrategy())
     return strategies
 
 
@@ -400,6 +420,49 @@ async def _run_pipeline_telephony_impl(
     if workflow_run.workflow_id != workflow_id:
         raise HTTPException(status_code=400, detail="workflow_run_workflow_mismatch")
 
+    # Marked here, once the stream has started, rather than when the socket
+    # connects: some carriers open the socket while the callee is still
+    # ringing, and the status callback reads 'initialized' as "the pipeline
+    # never started" when deciding whether an unanswered call needs its
+    # post-call integrations. A lost claim still runs the pipeline, with the
+    # one exception handled below: a stream only starts on answer, so a
+    # terminal run here is normally an answered call whose hangup callback won
+    # the race, and pipeline finalization is what records its outcome and
+    # fires its webhooks.
+    if await db_client.mark_workflow_run_running(workflow_run_id, organization_id):
+        logger.info(
+            f"[run {workflow_run_id}] Set workflow run state to 'running' for {provider_name} provider"
+        )
+    else:
+        # The one lost claim that must not run the pipeline: the call's
+        # completed callback closed the run as "agent never started" and has
+        # already fired its integrations. The call is over, and finalizing it
+        # a second time would report the same run twice.
+        try:
+            current_run = await db_client.get_workflow_run(
+                workflow_run_id, organization_id=organization_id
+            )
+        except Exception as e:
+            # Not knowing why the claim was lost is no reason to drop a live
+            # call: fall back to starting the pipeline.
+            logger.error(
+                f"[run {workflow_run_id}] Could not re-read the run after a "
+                f"lost claim; starting the pipeline: {e}"
+            )
+            current_run = None
+        current_context = getattr(current_run, "gathered_context", None) or {}
+        if current_context.get("call_disposition") == AGENT_NOT_STARTED_DISPOSITION:
+            logger.warning(
+                f"[run {workflow_run_id}] Stream started after the call was "
+                f"closed as {AGENT_NOT_STARTED_DISPOSITION}; not starting the pipeline"
+            )
+            return
+        logger.info(
+            f"[run {workflow_run_id}] Run was no longer 'initialized' at stream "
+            f"start (state={getattr(current_run, 'state', None)}); starting the "
+            f"pipeline anyway"
+        )
+
     telephony_configuration_id = None
     if workflow_run.initial_context:
         telephony_configuration_id = workflow_run.initial_context.get(
@@ -451,9 +514,8 @@ async def _run_pipeline_telephony_impl(
     except Exception as e:
         # Closest layer to the failure and the only one with the traceback, so
         # it owns the report; outer handlers see the mark and stay quiet.
-        logger.error(
+        logger.opt(exception=True).error(
             f"[run {workflow_run_id}] Error in {provider_name} pipeline: {e}",
-            exc_info=True,
         )
         mark_failure_reported(e)
         raise
@@ -657,10 +719,10 @@ async def _run_pipeline_impl(
 
     # The start request's variables win over what the run was created with;
     # the pre-call fetch, applied once the caller is connected, wins over both.
-    merged_call_context_vars = {
-        **(workflow_run.initial_context or {}),
-        **merge_external_initial_context({}, call_context_vars),
-    }
+    merged_call_context_vars = run_template_context(workflow_run)
+    merged_call_context_vars.update(
+        merge_external_initial_context({}, call_context_vars)
+    )
 
     # Use the actual run ID even if persisted context contains a stale value.
     merged_call_context_vars["workflow_run_id"] = workflow_run_id
@@ -752,6 +814,9 @@ async def _run_pipeline_impl(
         pre_call_fetch_task = asyncio.create_task(
             execute_pre_call_fetch_result(
                 url=start_node.pre_call_fetch_url,
+                method=start_node.pre_call_fetch_method,
+                custom_headers=start_node.pre_call_fetch_headers,
+                body_template=start_node.pre_call_fetch_body,
                 credential_uuid=start_node.pre_call_fetch_credential_uuid,
                 call_context_vars=merged_call_context_vars,
                 workflow_id=workflow_id,
@@ -916,7 +981,12 @@ async def _run_pipeline_impl(
         has_recordings=has_recordings,
         is_realtime=is_realtime,
         context_compaction_enabled=context_compaction_enabled,
+        prompt_variables=PromptVariablesConfiguration.model_validate(
+            run_configs.get("prompt_variables") or {}
+        ),
         call_dispositions=call_dispositions,
+        # Voice calls hand final extraction to the completion worker after hangup.
+        defer_final_extraction=True,
     )
 
     # Create pipeline components
@@ -953,6 +1023,8 @@ async def _run_pipeline_impl(
         get_parent_context=engine._get_otel_context,
     )
     user_mute_strategies = _create_user_mute_strategies(engine, answer_supervisor)
+    if answer_supervisor is None:
+        engine.opening.input_gate = _create_opening_input_gate(start_node, audio_buffer)
     user_vad_analyzer = SileroVADAnalyzer(params=VADParams(stop_secs=0.2))
 
     # Configure turn strategies based on STT provider, model, and workflow configuration
@@ -1069,13 +1141,11 @@ async def _run_pipeline_impl(
         logger.info(
             f"Disabling voicemail detection for realtime workflow run {workflow_run_id}"
         )
-    # Recordings are only meaningful in non-realtime mode (the router switches
-    # between pre-recorded audio and dynamic TTS; realtime LLMs produce audio
-    # directly). Each agent visit gets its own router from the runtime factory.
-    if not is_realtime and has_recordings:
+    # Recorded openings use the same cache in both pipeline shapes.
+    if has_recordings:
         # Warm the recording cache in the background so audio is ready
         # before the first playback request.
-        asyncio.create_task(
+        engine.opening.prepare(
             warm_recording_cache(
                 organization_id=workflow.organization_id,
                 pipeline_sample_rate=audio_config.pipeline_sample_rate,
@@ -1099,6 +1169,7 @@ async def _run_pipeline_impl(
             ),
             pipeline_metrics_aggregator,
             termination_funnel,
+            opening_input=engine.opening.input_gate,
         )
     else:
         pipeline = build_pipeline(
@@ -1116,12 +1187,15 @@ async def _run_pipeline_impl(
                     allow_inference=lambda: engine.agent_can_generate(
                         engine.active_agent
                     ),
+                    generation_ready=lambda: engine.generation_ready,
+                    wait_for_generation=engine.wait_for_generation_ready,
                     name=f"{call_worker_name}::AgentBridge",
                 )
             ],
             pipeline_metrics_aggregator,
             termination_funnel,
             answer_supervisor=answer_supervisor,
+            opening_input=engine.opening.input_gate,
         )
 
     # Create pipeline task with audio configuration
@@ -1225,7 +1299,11 @@ async def _run_pipeline_impl(
         ),
     )
     task.add_observer(feedback_observer)
-    engine.greeting.log_generated_speech = feedback_observer.log_speech
+    engine.greeting.log_speech = feedback_observer.log_greeting
+    engine.greeting.log_background_speech = (
+        feedback_observer.log_background_greeting_speech
+    )
+    engine.greeting.get_log_context = feedback_observer.speech_log_context
 
     if not is_realtime:
 
@@ -1252,6 +1330,7 @@ async def _run_pipeline_impl(
             observers=[feedback_observer],
             run_definition=run_definition,
             run_model_configuration=user_config,
+            stt=stt,
         )
         engine.set_agent_factory(agent_factory)
         # The agent this call starts on. Its services are populated by the
@@ -1273,6 +1352,10 @@ async def _run_pipeline_impl(
         agent.workflow_name = workflow.name
         agent.user_config = user_config
         agent.runtime_configuration = runtime_configuration
+
+    engine.active_agent.model_configuration_snapshot = dict(
+        workflow_run.model_configuration_snapshot or {}
+    )
 
     # Initialize the engine to set the initial context with
     # System Prompt and Tools

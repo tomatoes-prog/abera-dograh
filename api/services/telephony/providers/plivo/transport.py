@@ -1,15 +1,15 @@
 """Plivo transport factory."""
 
 from fastapi import WebSocket
+from pipecat.transports.websocket.fastapi import (
+    FastAPIWebsocketParams,
+    FastAPIWebsocketTransport,
+)
 
 from api.services.pipecat.audio_config import AudioConfig
 from api.services.pipecat.audio_mixer import build_audio_out_mixer
 from api.services.pipecat.transport_params import realtime_param_overrides
 from api.services.telephony.factory import load_credentials_for_transport
-from pipecat.transports.websocket.fastapi import (
-    FastAPIWebsocketParams,
-    FastAPIWebsocketTransport,
-)
 
 from .serializers import PlivoFrameSerializer
 from .strategies import PlivoConferenceStrategy, PlivoHangupStrategy
@@ -48,8 +48,8 @@ async def create_transport(
         transfer_strategy=PlivoConferenceStrategy(),
         hangup_strategy=PlivoHangupStrategy(),
         params=PlivoFrameSerializer.InputParams(
-            plivo_sample_rate=8000,
-            sample_rate=audio_config.pipeline_sample_rate,
+            audio_in_sample_rate=8000,
+            audio_out_sample_rate=8000,
         ),
     )
 

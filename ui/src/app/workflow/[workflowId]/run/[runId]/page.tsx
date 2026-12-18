@@ -38,6 +38,7 @@ import { useOrganizationTimezone } from '@/hooks/useOrganizationTimezone';
 import { useCopy } from "@/i18n/LocaleProvider";
 import { useUiLocale } from "@/i18n/LocaleProvider";
 import { captureAnalyticsEvent } from '@/lib/analytics';
+import { detailFromError } from '@/lib/apiError';
 import { useAuth } from '@/lib/auth';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { formatDateTime } from '@/lib/dateTime';
@@ -729,6 +730,11 @@ export default function WorkflowRunPage() {
     const copy = useCopy();
     const params = useParams();
     const [isLoading, setIsLoading] = useState(true);
+    const [loadError, setLoadError] = useState<{
+        kind: 'not-found' | 'request-failed';
+        detail?: string;
+    } | null>(null);
+    const [loadAttempt, setLoadAttempt] = useState(0);
     const auth = useAuth();
     const organizationTimezone = useOrganizationTimezone();
     const [workflowRun, setWorkflowRun] = useState<WorkflowRunResponse | null>(null);
@@ -745,30 +751,43 @@ export default function WorkflowRunPage() {
     const { openPreview, dialog } = MediaPreviewDialog();
 
     useEffect(() => {
+        const controller = new AbortController();
         const fetchWorkflowRun = async () => {
             if (!auth.isAuthenticated || auth.loading) return;
 
             setIsLoading(true);
+            setLoadError(null);
+            setWorkflowRun(null);
             setWorkflowName(null);
             const workflowId = Number(params.workflowId);
             const runId = Number(params.runId);
 
             try {
-                const [runResponse, workflowResponse] = await Promise.all([
-                    getWorkflowRunApiV1WorkflowWorkflowIdRunsRunIdGet({
-                        path: {
-                            workflow_id: workflowId,
-                            run_id: runId,
-                        },
-                    }),
-                    getWorkflowApiV1WorkflowFetchWorkflowIdGet({
-                        path: {
-                            workflow_id: workflowId,
-                        },
-                    }),
-                ]);
+                const workflowResponsePromise = getWorkflowApiV1WorkflowFetchWorkflowIdGet({
+                    path: { workflow_id: workflowId },
+                    signal: controller.signal,
+                }).catch(() => undefined);
+                const runResponse = await getWorkflowRunApiV1WorkflowWorkflowIdRunsRunIdGet({
+                    path: { workflow_id: workflowId, run_id: runId },
+                    signal: controller.signal,
+                });
 
-                setWorkflowName(workflowResponse.data?.name ?? null);
+                if (controller.signal.aborted) return;
+                if (runResponse.error || !runResponse.data) {
+                    const detail = runResponse.error !== null && typeof runResponse.error === 'object'
+                        ? detailFromError(runResponse.error, '')
+                        : undefined;
+                    setLoadError(runResponse.response?.status === 404
+                        ? { kind: 'not-found' }
+                        : { kind: 'request-failed', detail });
+                    return;
+                }
+
+                const workflowResponse = await workflowResponsePromise;
+                if (controller.signal.aborted) return;
+
+                const workflow = workflowResponse?.error ? undefined : workflowResponse?.data;
+                setWorkflowName(workflow?.name ?? null);
                 const runData = {
                     mode: runResponse.data?.mode ?? '',
                     created_at: runResponse.data?.created_at ?? null,
@@ -785,19 +804,22 @@ export default function WorkflowRunPage() {
                 };
                 setWorkflowRun(runData);
                 captureAnalyticsEvent(PostHogEvent.WORKFLOW_RUN_DETAILS_VIEWED, {
-                    workflow_id: workflowId,
-                    run_id: runId,
+                    workflow_uuid: workflow?.workflow_uuid ?? null,
+                    workflow_name: workflow?.name ?? null,
                     is_completed: runData.is_completed,
                     has_recording: !!runData.recording_url,
                     has_split_recordings: !!runData.user_recording_url && !!runData.bot_recording_url,
                     has_transcript: !!runData.transcript_url,
                 });
+            } catch {
+                if (!controller.signal.aborted) setLoadError({ kind: 'request-failed' });
             } finally {
-                setIsLoading(false);
+                if (!controller.signal.aborted) setIsLoading(false);
             }
         };
-        fetchWorkflowRun();
-    }, [params.workflowId, params.runId, auth]);
+        void fetchWorkflowRun();
+        return () => controller.abort();
+    }, [params.workflowId, params.runId, auth, loadAttempt]);
 
     let returnValue = null;
     const isTextChatRun = workflowRun?.mode === WORKFLOW_RUN_MODES.TEXTCHAT;
@@ -993,17 +1015,41 @@ export default function WorkflowRunPage() {
         );
     }
     else {
+        const loadErrorTitles = {
+            'not-found': 'Workflow run not found',
+            'request-failed': 'Could not load run details',
+        };
+
         returnValue = (
             <div className="flex h-full items-center justify-center p-6">
                 <Card className="w-full max-w-xl border-border">
-                    <CardHeader className="space-y-2">
-                        <CardTitle className="text-2xl">{copy("Run Details Unavailable")}</CardTitle>
-                        <p className="text-sm text-muted-foreground">{copy("This run does not have a details view yet. Go back to the workflow to continue testing or make changes.")}</p>
+                    <CardHeader className="space-y-2" role={loadError ? 'alert' : undefined}>
+                        <CardTitle className="text-2xl">
+                            {loadError ? copy(loadErrorTitles[loadError.kind]) : copy('Run Details Unavailable')}
+                        </CardTitle>
+                        {loadError?.detail && (
+                            <p className="whitespace-pre-line text-sm text-muted-foreground">{loadError.detail}</p>
+                        )}
+                        {!loadError && (
+                            <p className="text-sm text-muted-foreground">
+                                {copy("This run does not have a details view yet. Go back to the workflow to continue testing or make changes.")}
+                            </p>
+                        )}
                     </CardHeader>
                     <CardFooter>
-                        <Button asChild className="gap-2">
-                            <Link href={`/workflow/${params.workflowId}`}>{copy("Customize Agent")}</Link>
-                        </Button>
+                        {loadError?.kind === 'request-failed' ? (
+                            <Button onClick={() => setLoadAttempt((attempt) => attempt + 1)}>
+                                {copy("Try Again")}
+                            </Button>
+                        ) : (
+                            <Button asChild className="gap-2">
+                                {loadError?.kind === 'not-found' ? (
+                                    <Link href={`/workflow/${workflowId}/runs`}>{copy("Back to Runs")}</Link>
+                                ) : (
+                                    <Link href={`/workflow/${workflowId}`}>{copy("Customize Agent")}</Link>
+                                )}
+                            </Button>
+                        )}
                     </CardFooter>
                 </Card>
             </div>

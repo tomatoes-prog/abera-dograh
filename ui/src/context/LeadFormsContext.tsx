@@ -6,7 +6,6 @@ import { getWorkflowCountApiV1WorkflowCountGet } from "@/client/sdk.gen";
 import { EnterpriseModal } from "@/components/lead-forms/EnterpriseModal";
 import { HireExpertModal } from "@/components/lead-forms/HireExpertModal";
 import type { LeadSource } from "@/components/lead-forms/leadFieldOptions";
-import { OnboardingModal } from "@/components/lead-forms/OnboardingModal";
 import { PostHogEvent } from "@/constants/posthog-events";
 import { useOnboarding } from "@/context/OnboardingContext";
 import { captureAnalyticsEvent } from "@/lib/analytics";
@@ -124,10 +123,6 @@ export function LeadFormsProvider({ children }: { children: ReactNode }) {
         onOpenChange={setEnterpriseOpen}
         source={enterpriseSource}
         prefill={enterprisePrefill}
-      />
-      <OnboardingModal
-        open={onboardingOpen}
-        onComplete={completeOnboarding}
       />
     </LeadFormsContext.Provider>
   );

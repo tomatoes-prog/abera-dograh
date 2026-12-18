@@ -21,7 +21,7 @@ import { useDeviceInputs } from "./useDeviceInputs";
 interface UseWebSocketRTCProps {
     workflowId: number;
     workflowRunId: number;
-    accessToken: string | null;
+    getAccessToken: () => Promise<string>;
     initialContextVariables?: Record<string, string> | null;
     onNodeTransition?: (transition: ConversationNodeTransitionItem) => void;
 }
@@ -49,7 +49,7 @@ const HANDLED_SERVICE_ERROR_TYPES = new Set([
 // start a fresh run rather than being offered a retry that cannot succeed.
 const SPENT_RUN_ERROR_TYPES = new Set(['workflow_run_already_completed']);
 
-export const useWebSocketRTC = ({ workflowId, workflowRunId, accessToken, initialContextVariables, onNodeTransition }: UseWebSocketRTCProps) => {
+export const useWebSocketRTC = ({ workflowId, workflowRunId, getAccessToken, initialContextVariables, onNodeTransition }: UseWebSocketRTCProps) => {
     const copy = useCopy();
     const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('idle');
     const [connectionActive, setConnectionActive] = useState(false);
@@ -122,7 +122,7 @@ export const useWebSocketRTC = ({ workflowId, workflowRunId, accessToken, initia
     const currentAllowInterruptRef = useRef<boolean | undefined>(undefined);
     const interruptWarningShownRef = useRef(false);
 
-    const getWebSocketUrl = useCallback(() => {
+    const getWebSocketUrl = useCallback((accessToken: string) => {
         // Single source of truth for the browser→API base URL: the centrally
         // resolved API client config (NEXT_PUBLIC_BACKEND_URL → the backend
         // endpoint reported by /health → window.location.origin), seeded by
@@ -132,8 +132,8 @@ export const useWebSocketRTC = ({ workflowId, workflowRunId, accessToken, initia
         // is no longer needed.
         const baseUrl = client.getConfig().baseUrl || resolveBrowserBackendUrl();
         const wsUrl = baseUrl.replace(/^http/, 'ws');
-        return `${wsUrl}/api/v1/ws/signaling/${workflowId}/${workflowRunId}?token=${accessToken}`;
-    }, [workflowId, workflowRunId, accessToken]);
+        return `${wsUrl}/api/v1/ws/signaling/${workflowId}/${workflowRunId}?token=${encodeURIComponent(accessToken)}`;
+    }, [workflowId, workflowRunId]);
 
     const closePeerConnection = useCallback((pc: RTCPeerConnection | null, delayClose = false) => {
         if (!pc) return;
@@ -312,11 +312,11 @@ export const useWebSocketRTC = ({ workflowId, workflowRunId, accessToken, initia
         return pc;
     };
 
-    const connectWebSocket = useCallback(async () => {
-        const wsUrl = getWebSocketUrl();
+    const connectWebSocket = useCallback(async (accessToken: string) => {
+        const wsUrl = getWebSocketUrl(accessToken);
 
         return new Promise<void>((resolve, reject) => {
-            logger.info(`Connecting to WebSocket: ${wsUrl}`);
+            logger.info('Connecting to WebSocket');
 
             const ws = new WebSocket(wsUrl);
 
@@ -326,9 +326,8 @@ export const useWebSocketRTC = ({ workflowId, workflowRunId, accessToken, initia
                 resolve();
             };
 
-            ws.onerror = (error) => {
-                logger.error('WebSocket error:', error);
-                reject(new Error(`WebSocket connection failed at ${wsUrl}`));
+            ws.onerror = () => {
+                reject(new Error('WebSocket signaling connection failed'));
             };
 
             ws.onclose = (event) => {
@@ -685,7 +684,7 @@ export const useWebSocketRTC = ({ workflowId, workflowRunId, accessToken, initia
     };
 
     const start = async () => {
-        if (isStarting || !accessToken) return;
+        if (isStarting) return;
         gracefulDisconnectRef.current = false;
         connectionActiveRef.current = false;
         isCompletedRef.current = false;
@@ -703,11 +702,7 @@ export const useWebSocketRTC = ({ workflowId, workflowRunId, accessToken, initia
                 logger.info('TURN server disabled in app config, using STUN only');
             } else {
                 try {
-                    const turnResponse = await getTurnCredentialsApiV1TurnCredentialsGet({
-                        headers: {
-                            'Authorization': `Bearer ${accessToken}`,
-                        },
-                    });
+                    const turnResponse = await getTurnCredentialsApiV1TurnCredentialsGet();
                     if (turnResponse.data) {
                         turnCredentialsRef.current = turnResponse.data;
                         logger.info(`TURN credentials obtained, TTL: ${turnResponse.data.ttl}s`);
@@ -723,12 +718,11 @@ export const useWebSocketRTC = ({ workflowId, workflowRunId, accessToken, initia
             }
 
             // Validate API keys
-            const response = await validateUserConfigurationsApiV1UserConfigurationsUserValidateGet({
-                headers: {
-                    'Authorization': `Bearer ${accessToken}`,
-                },
-            });
+            const response = await validateUserConfigurationsApiV1UserConfigurationsUserValidateGet();
 
+            if (response.response?.status === 401) {
+                throw new Error("Your session could not be authenticated. Sign in again to start a test call.");
+            }
             if (response.error) {
                 const isServiceUnavailable = response.response?.status === 503;
                 const message = copy(detailFromError(response.error, isServiceUnavailable
@@ -758,11 +752,11 @@ export const useWebSocketRTC = ({ workflowId, workflowRunId, accessToken, initia
                 path: {
                     workflow_id: workflowId,
                 },
-                headers: {
-                    'Authorization': `Bearer ${accessToken}`,
-                },
             });
 
+            if (workflowResponse.response?.status === 401) {
+                throw new Error("Your session could not be authenticated. Sign in again to start a test call.");
+            }
             if (workflowResponse.error) {
                 setWorkflowConfigModalOpen(true);
                 let msg = 'Workflow validation failed';
@@ -778,7 +772,9 @@ export const useWebSocketRTC = ({ workflowId, workflowRunId, accessToken, initia
             }
 
             // Connect WebSocket first
-            await connectWebSocket();
+            const accessToken = await getAccessToken();
+            if (!accessToken) throw new Error("Sign in again to start a test call.");
+            await connectWebSocket(accessToken);
 
             // Create peer connection
             timeStartRef.current = null;
