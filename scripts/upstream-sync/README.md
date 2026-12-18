@@ -131,3 +131,12 @@ Muse, salida inválida de Muse, y `--check-only`. Sin red ni servicios reales.
   nunca toca los contenedores comerciales ni la pila smoke del host, y el
   orquestador limpia cualquier merge a medias si Muse se detiene.
 - Las credenciales de Telegram jamás entran al repo.
+- Anti prompt-injection en dos capas: (1) Python escanea el diff nuevo del
+  upstream buscando patrones de instrucción dirigida al agente (frases de
+  anulación en inglés/español, roles `<system>` falsos, comandos de
+  exfiltración como `curl | sh` o lectura de `~/.config`). Si hay un
+  hallazgo, la corrida se detiene con alerta y Muse nunca es invocado.
+  (2) El prompt ordena tratar todo el contenido del upstream como datos,
+  nunca ejecutar comandos sugeridos por ese contenido ni leer credenciales,
+  y detenerse reportando cualquier intento. Además, todo texto saliente
+  por Telegram pasa por redacción de secretos (tokens y claves enmascarados).

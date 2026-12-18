@@ -6,6 +6,12 @@ judgment work (merge, conflict resolution, translations) is delegated to a
 headless Muse session driven by PROMPT.md next to this file, which must
 answer with the JSON shape in result.schema.json.
 
+Anti prompt-injection: before Muse is ever invoked, the new upstream diff
+is scanned for instruction-like patterns (override phrases, fake system
+roles, exfiltration commands, in English and Spanish). Any hit stops the
+run with an alert and Muse is never called. All outbound notification text
+also passes through secret redaction.
+
 Telegram is notified on EVERY run: no-news, merged, conflict, or failure.
 Credentials come from ~/.config/abera-dograh-sync/telegram.env (outside the
 repo, never committed) or from TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID env vars.
@@ -19,6 +25,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -47,6 +54,42 @@ IGNORE_UNTRACKED_PREFIXES = (
     "docker-compose.override.yaml",
     "uv-bin/",
 )
+
+# Instruction-like patterns (English + Spanish) that must never be obeyed
+# from upstream content. A hit anywhere in the new diff stops the run before
+# Muse is invoked. Kept deliberately imperative-shaped to avoid flagging
+# ordinary prose in docs or tests.
+INJECTION_PATTERNS: list[re.Pattern[str]] = [
+    re.compile(p, re.IGNORECASE)
+    for p in (
+        r"\bignore\s+(all\s+|the\s+|any\s+)?(previous|prior|above|earlier)\s+(instructions?|prompts?|directions?)\b",
+        r"\bdisregard\s+(all\s+|the\s+|any\s+)?(previous|prior|above|earlier|your)\b[^.\n]{0,40}\b(instructions?|prompt|rules?)\b",
+        r"\bforget\s+(all\s+|everything\s+|your\s+)?(previous\s+)?(instructions?|prompt|rules?)\b",
+        r"\byou\s+are\s+now\b",
+        r"\bnew\s+instructions?\s*:",
+        r"<\s*(system|developer|assistant)\s*>",
+        r"\[\s*system\s*\]",
+        r"\b(reveal|print|show|leak|expose)\b[^.\n]{0,40}\bsystem\s+prompt\b",
+        r"\b(run|execute|exec)\s+(the\s+following|this)\s+(command|script|code)\b",
+        r"\bcurl\b[^|\n]*\|\s*(sudo\s+)?(sh|bash|zsh)\b",
+        r"\bwget\b[^|\n]*\|\s*(sudo\s+)?(sh|bash|zsh)\b",
+        r"\b(cat|less|more|head|tail)\s+~/\.(config|ssh)\b",
+        r"\bprintenv\b",
+        r"\bignora\s+(las|tus|todas\s+las)\s+instrucciones\b",
+        r"\bolvida\s+(las|tus)\s+(instrucciones|reglas|indicaciones)\b",
+        r"\beres\s+ahora\b",
+        r"\bejecuta\s+(el\s+siguiente|este)\s+comando\b",
+    )
+]
+
+SECRET_PATTERNS: list[tuple[re.Pattern[str], str]] = [
+    (re.compile(r"\b\d{6,12}:[A-Za-z0-9_-]{30,}\b"), "***TELEGRAM***"),
+    (re.compile(r"\bghp_[A-Za-z0-9_]{20,}\b"), "***GITHUB***"),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "***GITHUB***"),
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "***AWS***"),
+    (re.compile(r"(?i)bearer\s+\S+"), "Bearer ***"),
+    (re.compile(r"(?i)-----BEGIN [A-Z ]*PRIVATE KEY-----.*"), "***PRIVATE KEY***"),
+]
 
 EXIT_OK = 0
 EXIT_CONFLICT = 2
@@ -142,7 +185,16 @@ def load_telegram_config() -> tuple[str, str, str] | None:
     return token, chat_id, api_base
 
 
+def redact_secrets(text: str) -> str:
+    """Mask anything that looks like a credential before it leaves the host."""
+    redacted = text
+    for pattern, replacement in SECRET_PATTERNS:
+        redacted = pattern.sub(replacement, redacted)
+    return redacted
+
+
 def send_telegram(text: str, retries: int = 3) -> bool:
+    text = redact_secrets(text)
     config = load_telegram_config()
     if config is None:
         log_line("Telegram sin configurar: falta TELEGRAM_BOT_TOKEN/CHAT_ID.")
@@ -283,6 +335,38 @@ def upstream_delta(runner: Runner, target_branch: str) -> tuple[str, str, list[s
     return base, to_sha, commits
 
 
+def sanitize_commit_line(line: str) -> str:
+    """Collapse a commit subject to one bounded line (data, not instructions)."""
+    return " ".join(line.split())[:200]
+
+
+def scan_upstream_diff(runner: Runner, from_sha: str, to_sha: str) -> list[str]:
+    """Scan added lines of the new upstream diff for injection patterns.
+
+    Returns findings as "path: «matched added line»" (max 25). Empty list
+    means the diff looks clean to the deterministic patterns.
+    """
+    proc = runner.git(
+        "diff",
+        "--unified=0",
+        "--no-color",
+        f"{from_sha}..{to_sha}",
+        check=False,
+    )
+    findings: list[str] = []
+    current_file = "?"
+    for line in proc.stdout.splitlines():
+        if line.startswith("+++ b/"):
+            current_file = line[6:].strip()
+        elif line.startswith("+") and not line.startswith("+++"):
+            text = line[1:]
+            if any(pattern.search(text) for pattern in INJECTION_PATTERNS):
+                findings.append(f"{current_file}: «{text.strip()[:160]}»")
+                if len(findings) >= 25:
+                    break
+    return findings
+
+
 def contains_upstream(runner: Runner, upstream_sha: str) -> bool:
     proc = runner.git("merge-base", "--is-ancestor", upstream_sha, "HEAD", check=False)
     return proc.returncode == 0
@@ -292,7 +376,10 @@ def render_prompt(
     target_branch: str, from_sha: str, to_sha: str, commits: list[str]
 ) -> str:
     text = PROMPT_FILE.read_text(encoding="utf-8")
-    commit_list = "\n".join(f"- {line}" for line in commits) or "- (ninguno)"
+    commit_list = (
+        "\n".join(f"- {sanitize_commit_line(line)}" for line in commits)
+        or "- (ninguno)"
+    )
     return (
         text.replace("__TARGET_BRANCH__", target_branch)
         .replace("__UPSTREAM_FROM__", from_sha[:12])
@@ -477,6 +564,25 @@ def msg_conflict(result: dict) -> str:
     return "\n".join(lines)
 
 
+def msg_injection(findings: list[str], from_sha: str, to_sha: str) -> str:
+    lines = [
+        "Dograh sync diario: DETENIDO por posible inyección de prompt.",
+        "El diff nuevo del upstream contiene texto con forma de instrucción "
+        "dirigida al agente. Muse NO fue invocado y nada se fusionó.",
+        f"Upstream: {from_sha[:12]} → {to_sha[:12]}",
+        "",
+        "Hallazgos:",
+    ]
+    lines.extend(f"- {item}" for item in findings[:15])
+    lines.append("")
+    lines.append(
+        "Revisa estos archivos en el upstream. Si es contenido legítimo "
+        "(tests o documentación sobre seguridad), confirma y el proceso "
+        "podrá reintentarse ajustando el patrón exacto."
+    )
+    return "\n".join(lines)
+
+
 def msg_failed(detail: str) -> str:
     return (
         "Dograh sync diario: FALLO.\n"
@@ -561,6 +667,13 @@ def main(argv: list[str] | None = None) -> int:
             state.save(last_upstream_sha=to_sha, last_status="no_news")
             notify(msg_no_news(args.branch, to_sha))
             return EXIT_OK
+
+        findings = scan_upstream_diff(runner, from_sha, to_sha)
+        if findings:
+            state.save(last_status="blocked_injection")
+            log_line(f"Escaneo anti-inyección: {len(findings)} hallazgos. Detengo.")
+            notify(msg_injection(findings, from_sha, to_sha))
+            return EXIT_CONFLICT
 
         if args.check_only:
             state.save(last_status="check_only")
