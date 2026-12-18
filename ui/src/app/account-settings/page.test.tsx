@@ -81,7 +81,7 @@ it.each(["local", "stack"])("shows the same profile and validates passwords with
     expect(screen.getByRole("link", { name: "Manage workspaces" }).getAttribute("href")).toBe("/workspace");
     expect(screen.getByRole("button", { name: "Sign out" })).toBeTruthy();
     submit("short");
-    expect(screen.getByRole("alert").textContent).toMatch(/8 characters/);
+    expect(screen.getByRole("alert").textContent).toMatch(/12 characters/);
     submit("new password", "other password");
     expect(screen.getByRole("alert").textContent).toMatch(/do not match/);
     submit("old password");

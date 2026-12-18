@@ -23,8 +23,8 @@ export function PasswordForm({ email, hasPassword }: { email?: string | null; ha
         const fields = new FormData(form);
         const currentPassword = String(fields.get("currentPassword") ?? "");
         const newPassword = String(fields.get("newPassword") ?? "");
-        if (Array.from(newPassword).length < 8) {
-            setError(copy("Use at least 8 characters for your new password."));
+        if (Array.from(newPassword).length < 12) {
+            setError(copy("Use at least 12 characters for your new password."));
             return;
         }
         if (newPassword !== fields.get("confirmPassword")) {
@@ -75,7 +75,7 @@ export function PasswordForm({ email, hasPassword }: { email?: string | null; ha
                     <Label htmlFor="newPassword">{copy("New password")}</Label>
                     <Input id="newPassword" name="newPassword" type="password" autoComplete="new-password"
                         aria-describedby="password-hint" required />
-                    <p id="password-hint" className="text-sm text-muted-foreground">{copy("Use at least 8 characters.")}</p>
+                    <p id="password-hint" className="text-sm text-muted-foreground">{copy("Use at least 12 characters.")}</p>
                 </div>
                 <div className="space-y-2">
                     <Label htmlFor="confirmPassword">{copy("Confirm new password")}</Label>
