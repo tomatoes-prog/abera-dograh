@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "status",
+    "summary_es",
+    "upstream_from",
+    "upstream_to",
+    "merge_commit",
+    "pushed",
+    "conflicts_resolved",
+    "decisions_needed",
+    "tests",
+    "invariants_checked"
+  ],
+  "properties": {
+    "status": {
+      "type": "string",
+      "enum": ["merged", "conflict_needs_decision", "failed"]
+    },
+    "summary_es": { "type": "string" },
+    "upstream_from": { "type": "string" },
+    "upstream_to": { "type": "string" },
+    "merge_commit": { "type": ["string", "null"] },
+    "pushed": { "type": "boolean" },
+    "conflicts_resolved": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "decisions_needed": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "tests": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["backend", "frontend", "drift", "detail"],
+      "properties": {
+        "backend": {
+          "type": "string",
+          "enum": ["passed", "failed", "skipped", "not_run"]
+        },
+        "frontend": {
+          "type": "string",
+          "enum": ["passed", "failed", "skipped", "not_run"]
+        },
+        "drift": {
+          "type": "string",
+          "enum": ["passed", "failed", "skipped", "not_run"]
+        },
+        "detail": { "type": "string" }
+      }
+    },
+    "invariants_checked": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}
