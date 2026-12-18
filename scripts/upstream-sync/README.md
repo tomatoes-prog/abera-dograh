@@ -14,7 +14,8 @@ azar del día: mismos gates, mismo prompt, misma salida estructurada.
 ```
 A las 08:00:
 Task Scheduler (Windows) -> wsl.exe -> run-sync.sh -> sync_upstream.py
-  1. Lock anti-solape + gates: rama correcta, árbol limpio, sin merge en curso.
+  1. Lock anti-solape + aviso Telegram de inicio + gates: rama correcta,
+     árbol limpio, sin merge en curso.
   2. git fetch upstream; compara upstream/main contra la rama.
      - Sin commits nuevos -> Telegram "sin novedades" -> fin (exit 0).
   3. Muse exec --prompt-file PROMPT.md (renderizado con los SHAs y la lista

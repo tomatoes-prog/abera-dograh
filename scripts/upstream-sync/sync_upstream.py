@@ -517,6 +517,14 @@ def comment_pr(result: dict, pr_number: int) -> None:
         log_line(f"gh pr comment falló (no fatal): {exc}")
 
 
+def msg_start(branch: str) -> str:
+    return (
+        "Dograh sync diario: iniciando escaneo.\n"
+        f"Rama: {branch}. Revisando commits nuevos en dograh-hq/dograh…"
+        " Te aviso el resultado al terminar."
+    )
+
+
 def msg_no_news(branch: str, to_sha: str) -> str:
     return (
         "Dograh sync diario: sin novedades.\n"
@@ -646,6 +654,7 @@ def main(argv: list[str] | None = None) -> int:
             ok = notify("Dograh sync diario: mensaje de prueba. Telegram funciona.")
             return EXIT_OK if ok else EXIT_FAILED
 
+        notify(msg_start(args.branch))
         log_line(f"Inicio. Repo={repo} rama={args.branch}")
         error = preflight(runner, args.branch)
         if error:

@@ -250,6 +250,10 @@ class SyncUpstreamTests(unittest.TestCase):
         fork_head = git(self.tmp / "fork.git", "rev-parse", BRANCH).stdout.strip()
         self.assertEqual(fork_head, head)
         self.assertTrue(any("fusión completada" in t for t in self.telegram.texts()))
+        self.assertTrue(
+            any("iniciando escaneo" in t for t in self.telegram.texts()),
+            "Debe avisar el inicio del escaneo",
+        )
         self.assertEqual(self.state()["last_status"], "merged")
 
     def test_conflict_stops_without_push(self) -> None:
