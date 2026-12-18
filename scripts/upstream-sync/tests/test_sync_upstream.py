@@ -288,6 +288,12 @@ class SyncUpstreamTests(unittest.TestCase):
 
 
 class PureHelperTests(unittest.TestCase):
+    def test_default_repo_is_layout_root(self) -> None:
+        # Script lives at <root>/scripts/upstream-sync/sync_upstream.py.
+        root = sync.default_repo()
+        self.assertTrue((root / ".git").exists())
+        self.assertTrue((root / "scripts" / "upstream-sync" / "PROMPT.md").exists())
+
     def test_parse_muse_result_takes_last_status_json(self) -> None:
         raw = 'ruido {"status": "failed"} mas {"status": "merged", "x": 1} fin'
         self.assertEqual(sync.parse_muse_result(raw)["status"], "merged")

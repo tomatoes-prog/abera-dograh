@@ -30,6 +30,13 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROMPT_FILE = SCRIPT_DIR / "PROMPT.md"
+
+
+def default_repo() -> Path:
+    """Repo root: this file lives at <root>/scripts/upstream-sync/."""
+    return SCRIPT_DIR.parent.parent
+
+
 SCHEMA_FILE = SCRIPT_DIR / "result.schema.json"
 
 # Untracked local artifacts that never block a run.
@@ -482,7 +489,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--repo",
-        default=str(SCRIPT_DIR.parents[2]),
+        default=str(default_repo()),
         help="Checkout del fork (default: raíz del repo de este script).",
     )
     parser.add_argument(
