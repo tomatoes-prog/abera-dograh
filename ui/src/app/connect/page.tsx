@@ -13,6 +13,7 @@ import {
 } from '@/client/sdk.gen';
 import type { AccountConnectRequest } from '@/client/types.gen';
 import { EmailSignInCode } from '@/components/auth/EmailSignInCode';
+import { VerifyEmail } from '@/components/auth/VerifyEmail';
 import { BrandLogo } from '@/components/BrandLogo';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -316,10 +317,11 @@ function ConnectFlow() {
     if (!user) return <SignIn code={code} />;
     if (!verified) return <Outcome icon={Mail} tone="neutral" title={copy("Verify your email to continue")}
         action={<SwitchAccount code={code} />}>
-        <p>{user.primaryEmail ?? copy("This account")}{copy(" is not verified yet. Verify it in ")}<Link href="/handler/account-settings" className="text-foreground underline underline-offset-4">{copy("account settings")}</Link>{copy(", then come back to this page.")}</p>
+        {user.primaryEmail && <p>{user.primaryEmail}{copy(" is not verified yet.")}</p>}
+        <VerifyEmail user={user} />
     </Outcome>;
     if (!user.selectedTeam) return <Outcome icon={Users} tone="neutral" title={copy("Choose a team to continue")}>
-        <p>{copy("The installation uses a team's credits. Select or create a team in ")}<Link href="/handler/account-settings" className="text-foreground underline underline-offset-4">{copy("account settings")}</Link>{copy(", then come back to this page.")}</p>
+        <p>{copy("The installation uses a team's credits. Select or create a workspace in ")}<Link href="/workspace" className="text-foreground underline underline-offset-4">{copy("Workspaces")}</Link>{copy(", then come back to this page.")}</p>
     </Outcome>;
     return <Approval code={code} />;
 }

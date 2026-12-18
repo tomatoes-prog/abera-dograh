@@ -14,8 +14,8 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { LicenseSection } from "@/ee";
 import { useCopy } from "@/i18n/LocaleProvider";
-
 
 export default function SettingsPage() {
     const copy = useCopy();
@@ -82,6 +82,7 @@ export default function SettingsPage() {
           <CallEventsSection />
         </CardContent>
       </Card>
+      <LicenseSection />
     </PageLayout>
   );
 }

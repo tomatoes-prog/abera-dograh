@@ -23,7 +23,8 @@ from api.schemas.knowledge_base import (
     ProcessDocumentRequestSchema,
 )
 from api.sdk_expose import sdk_expose
-from api.services.auth.depends import get_user
+from api.services.authz.context import require
+from api.services.authz.permissions import Perm
 from api.services.knowledge_base.processing import (
     MAX_FILE_SIZE_BYTES,
     SUPPORTED_EXTENSIONS,
@@ -99,7 +100,7 @@ def _to_document_response(
 )
 async def get_upload_url(
     request: DocumentUploadRequestSchema,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
     """Generate a presigned PUT URL for uploading a document.
 
@@ -183,7 +184,7 @@ async def get_upload_url(
 )
 async def process_document(
     request: ProcessDocumentRequestSchema,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
     """Trigger asynchronous processing of an uploaded document.
 
@@ -305,7 +306,7 @@ async def list_documents(
     ] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_READ)),
 ):
     """List all documents for the user's organization.
 
@@ -342,7 +343,7 @@ async def list_documents(
 )
 async def get_document(
     document_uuid: str,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_READ)),
 ):
     """Get details of a specific document.
 
@@ -375,7 +376,7 @@ async def get_document(
 )
 async def get_document_content(
     document_uuid: str,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_READ)),
 ):
     """Return the raw text of a .txt or .md document for editing.
 
@@ -417,7 +418,7 @@ async def get_document_content(
 async def save_document_content(
     document_uuid: str,
     request: DocumentContentUpdateRequestSchema,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
     """Replace the text of a .txt or .md document and re-process it.
 
@@ -478,7 +479,7 @@ async def save_document_content(
 )
 async def delete_document(
     document_uuid: str,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
     """Remove the document and persist verified storage cleanup for the worker.
 
@@ -518,7 +519,7 @@ async def delete_document(
 )
 async def search_chunks(
     request: ChunkSearchRequestSchema,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_READ)),
 ):
     """Search for document chunks similar to the query.
 

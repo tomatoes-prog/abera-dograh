@@ -1,5 +1,9 @@
 # Multi-stage build
 # Stage 1: Dependencies
+FROM scratch AS dograh_edition
+COPY config/community/api /api
+COPY ui/src/ee /ui/ee
+
 FROM node:22.23.3-alpine@sha256:0a7108bf6c7bf5de370ffb1a3ed6be93d405b43ff159f681a8d18c0e2bc2e402 AS deps
 WORKDIR /app
 
@@ -33,6 +37,7 @@ COPY ui/sentry.server.config.ts ./
 COPY ui/postcss.config.mjs ./
 COPY ui/public ./public
 COPY ui/src ./src
+COPY --from=dograh_edition /ui/ee/ ./src/ee/
 
 # Set build-time environment variables (needed for Next.js build)
 ENV NEXT_PUBLIC_NODE_ENV="oss"

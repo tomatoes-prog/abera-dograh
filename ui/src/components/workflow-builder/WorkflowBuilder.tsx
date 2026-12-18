@@ -20,9 +20,11 @@ import { ConversationHistory, formatConversationDate } from '@/components/workfl
 import { BriefSummary, PlanApprovalCard } from '@/components/workflow-builder/PlanApprovalCard';
 import { PreviousConversationCard } from '@/components/workflow-builder/PreviousConversationCard';
 import { QuestionCards } from '@/components/workflow-builder/QuestionCards';
-import { useBuilderExecution } from '@/components/workflow-builder/useBuilderExecution';
+import { type BuilderError, useBuilderExecution } from '@/components/workflow-builder/useBuilderExecution';
 import { PostHogEvent } from '@/constants/posthog-events';
+import { useAccess } from '@/context/AccessContext';
 import { useCopy } from '@/i18n/LocaleProvider';
+import { Perm } from '@/lib/access/permissions';
 import { detailFromError } from '@/lib/apiError';
 import { useAuth } from '@/lib/auth';
 import { createUuid } from '@/lib/uuid';
@@ -59,6 +61,7 @@ function expired(conversation?: BuilderConversation | null): boolean {
 export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyChange, surface = 'builder' }: WorkflowBuilderProps) {
     const copy = useCopy();
     const router = useRouter();
+    const { access, can } = useAccess();
     const { user, loading: authLoading, getAccessToken } = useAuth();
     const organization = user && ('selectedTeam' in user ? user.selectedTeam?.id : 'organizationId' in user ? user.organizationId : '');
     const assistant = surface === 'assistant';
@@ -82,7 +85,11 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
     const [restoreAttempt, setRestoreAttempt] = useState(0);
     const [saving, setSaving] = useState(false);
     const [status, setStatus] = useState('');
-    const [error, setError] = useState<string | null>(null);
+    const [error, setError] = useState<BuilderError | null>(null);
+    const needsCredits = error?.code === 'dograh-insufficient-credits';
+    // `can` answers yes until permissions load. A link to a page the member
+    // cannot open is worse than the hint, so this one waits for them.
+    const canViewBilling = access !== null && can(Perm.BILLING_READ);
     const [optimisticMessage, setOptimisticMessage] = useState('');
     const bottom = useRef<HTMLDivElement>(null);
     const composer = useRef<HTMLTextAreaElement>(null);
@@ -160,7 +167,7 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
                     // conversation stays remembered for the next try.
                     const gone = (err as { status?: number } | null)?.status === 404;
                     if (assistant && !workflowId && !past && gone) { setSessionParam(null); setSessionId(createUuid()); }
-                    else setError(err instanceof Error ? err.message : copy("Could not restore this conversation."));
+                    else setError({ message: err instanceof Error ? err.message : copy("Could not restore this conversation.") });
                 }
                 finally { if (!controller.signal.aborted) setRestoring(false); }
             })();
@@ -172,11 +179,11 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
 
     // A refusal that points at the Models page means the key changed since the
     // status was read; refresh it so the next submission can offer setup.
-    useEffect(() => { if (error?.includes('Models page')) void refreshDograh(); }, [error, refreshDograh]);
+    useEffect(() => { if (error?.message.includes('Models page')) void refreshDograh(); }, [error, refreshDograh]);
     // Once reconnected here, that refusal no longer applies.
     const onDograhConnected = async () => {
         await refreshDograh();
-        setError(current => current?.includes('Models page') ? null : current);
+        setError(current => current?.message.includes('Models page') ? null : current);
     };
 
     useEffect(() => { bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'end' }); }, [session?.messages?.length, session?.pending?.length, status]);
@@ -242,7 +249,7 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
         try {
             const fresh = await openForAgent(true);
             setSession(fresh); setSessionId(fresh.id); setViewing(null);
-        } catch (err) { setError(err instanceof Error ? err.message : copy("Could not start a new conversation.")); }
+        } catch (err) { setError({ message: err instanceof Error ? err.message : copy("Could not start a new conversation.") }); }
         finally { setRestoring(false); }
     };
     const showConversation = (target: BuilderConversation) => {
@@ -265,7 +272,7 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
             reset();
             if (!workflowId) setSessionParam(result.data.id);
             setSession(result.data); setSessionId(result.data.id); setViewing(null);
-        } catch (err) { setError(err instanceof Error ? err.message : copy("Could not continue this conversation.")); }
+        } catch (err) { setError({ message: err instanceof Error ? err.message : copy("Could not continue this conversation.") }); }
         finally { setRestoring(false); }
     };
     // Undo the builder's latest edit, or put the agent back as it was before a
@@ -281,7 +288,7 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
             await onSaved?.();
             setStatus(kind === 'undo' ? 'Undid the last change.' : 'Restored the agent.');
             setRestoreAttempt(value => value + 1);
-        } catch (err) { setError(err instanceof Error ? err.message : copy("Could not change the agent.")); }
+        } catch (err) { setError({ message: err instanceof Error ? err.message : copy("Could not change the agent.") }); }
         finally { setSaving(false); }
     };
     const persistProposal = async (builtSession: BuilderSession, signal?: AbortSignal) => {
@@ -328,7 +335,7 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
                 target = await openForAgent(false); targetId = target.id;
                 shownInterrupts.current.clear();
                 setSession(target); setSessionId(targetId);
-            } catch (err) { setOptimisticMessage(''); setError(err instanceof Error ? err.message : copy("Could not start a new conversation.")); return; }
+            } catch (err) { setOptimisticMessage(''); setError({ message: err instanceof Error ? err.message : copy("Could not start a new conversation.") }); return; }
         }
         if (!workflowId) setSessionParam(targetId);
         await execution.start(targetId, {
@@ -349,7 +356,7 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
             // From here the conversation belongs to the new agent's editor.
             if (assistant) setSessionParam(null);
             router.push(`/workflow/${id}?view=builder`);
-        } catch (err) { setError(err instanceof Error ? err.message : copy("Could not prepare the agent.")); }
+        } catch (err) { setError({ message: err instanceof Error ? err.message : copy("Could not prepare the agent.") }); }
         finally { setSaving(false); }
     };
     if (!authLoading && !user) return <p className="p-6">{copy("Sign in to build an agent. ")}<Link href="/handler/sign-in" className="underline">{copy("Sign in")}</Link></p>;
@@ -404,10 +411,14 @@ export function WorkflowBuilder({ workflowId, disabled = false, onSaved, onBusyC
                         {execution.disconnected && <Button variant="outline" size="sm" onClick={execution.reconnect}>{copy("Reconnect")}</Button>}
                         <Button variant="outline" size="sm" disabled={execution.stopping} onClick={() => { posthog.capture(PostHogEvent.BUILDER_CANCELLED, { mode: workflowId ? 'edit' : 'create', session_id: sessionId }); void execution.stop(); }}><Square className="mr-2 h-3 w-3" />{execution.stopping ? copy("Stopping…") : copy("Stop")}</Button>
                     </div>}
-                    {error && <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">{error}
+                    {error && <div role="alert" className="rounded-xl border border-destructive/30 bg-destructive/5 p-4 text-sm text-destructive">
+                        {needsCredits && !canViewBilling
+                            ? `${error.message} ${copy("Ask a workspace admin to add credits.")}`
+                            : error.message}
                         {!sessionId && !restoring && <Button variant="outline" size="sm" onClick={() => setRestoreAttempt(value => value + 1)}>{copy("Retry restoring conversation")}</Button>}
-                        {error.includes(ENDED) && <Button variant="outline" size="sm" className="mt-2 block" onClick={() => void newConversation()}>{copy("Start a new conversation")}</Button>}
-                        {error.includes('Models page') && <Link href="/model-configurations" className="mt-2 block font-medium underline">{copy("Open Models page")}</Link>}
+                        {error.message.includes(ENDED) && <Button variant="outline" size="sm" className="mt-2 block" onClick={() => void newConversation()}>{copy("Start a new conversation")}</Button>}
+                        {needsCredits && canViewBilling && <Link href="/billing" target="_blank" rel="noopener noreferrer" className="mt-2 block font-medium underline">{copy("Open Billing page")}</Link>}
+                        {error.message.includes('Models page') && <Link href="/model-configurations" className="mt-2 block font-medium underline">{copy("Open Models page")}</Link>}
                     </div>}
                     {!busy && !awaitingUser && !readOnly && !showDograhGate && session?.can_continue && <Button variant="outline" disabled={disabled || saving || checkingDograh} onClick={() => void send()}>{copy("Resume building")}</Button>}
                     <div ref={bottom} />

@@ -109,6 +109,52 @@ export type AriConfigurationRequest = {
 };
 
 /**
+ * AccessContextResponse
+ *
+ * Everything the UI needs to decide what to show the signed-in user.
+ */
+export type AccessContextResponse = {
+    /**
+     * User Id
+     */
+    user_id: number;
+    /**
+     * Email
+     */
+    email?: string | null;
+    /**
+     * Auth Provider
+     */
+    auth_provider: string;
+    /**
+     * Deployment Mode
+     */
+    deployment_mode: string;
+    workspace?: WorkspaceSummary | null;
+    /**
+     * Permissions
+     */
+    permissions?: Array<string>;
+    /**
+     * Workspaces
+     */
+    workspaces?: Array<WorkspaceSummary>;
+    /**
+     * Deleted Stack Team Ids
+     */
+    deleted_stack_team_ids?: Array<string>;
+    /**
+     * Features
+     */
+    features?: Array<string>;
+    /**
+     * Manages Membership
+     */
+    manages_membership: boolean;
+    license?: LicenseSummary | null;
+};
+
+/**
  * AccountConnectDecision
  */
 export type AccountConnectDecision = {
@@ -438,6 +484,38 @@ export type BillingPaymentsResponse = {
      * Payments
      */
     payments: Array<BillingPaymentResponse>;
+};
+
+/**
+ * BillingRateResponse
+ *
+ * One per-minute rate, as MPS charges it to this workspace.
+ */
+export type BillingRateResponse = {
+    /**
+     * Display Name
+     */
+    display_name: string;
+    /**
+     * Price Per Minute
+     */
+    price_per_minute: number;
+    /**
+     * Currency
+     */
+    currency: string;
+    /**
+     * Rounding Policy
+     */
+    rounding_policy: string;
+};
+
+/**
+ * BillingRatesResponse
+ */
+export type BillingRatesResponse = {
+    platform_fee?: BillingRateResponse | null;
+    dograh_models?: BillingRateResponse | null;
 };
 
 /**
@@ -1395,6 +1473,22 @@ export type CampaignsResponse = {
      * Campaigns
      */
     campaigns: Array<CampaignResponse>;
+    /**
+     * Total Count
+     */
+    total_count: number;
+    /**
+     * Page
+     */
+    page: number;
+    /**
+     * Limit
+     */
+    limit: number | null;
+    /**
+     * Total Pages
+     */
+    total_pages: number;
 };
 
 /**
@@ -2230,6 +2324,20 @@ export type DefaultModelConfigurationResponse = {
 };
 
 /**
+ * DeleteWorkspaceRequest
+ */
+export type DeleteWorkspaceRequest = {
+    /**
+     * Organization Id
+     */
+    organization_id: number;
+    /**
+     * Confirmation Name
+     */
+    confirmation_name: string;
+};
+
+/**
  * DialConfigurationRequest
  *
  * Request schema for Dial configuration.
@@ -2956,6 +3064,28 @@ export type FileMetadataResponse = {
 };
 
 /**
+ * FolderListItem
+ */
+export type FolderListItem = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Created At
+     */
+    created_at: string;
+    /**
+     * Active Count
+     */
+    active_count: number;
+};
+
+/**
  * FolderResponse
  */
 export type FolderResponse = {
@@ -3039,6 +3169,10 @@ export type HealthResponse = {
      * Deployment Mode
      */
     deployment_mode: string;
+    /**
+     * Edition
+     */
+    edition: string;
     /**
      * Auth Provider
      */
@@ -3411,6 +3545,24 @@ export type LastCampaignSettingsResponse = {
 };
 
 /**
+ * LicenseSummary
+ */
+export type LicenseSummary = {
+    /**
+     * State
+     */
+    state: string;
+    /**
+     * Expires At
+     */
+    expires_at?: string | null;
+    /**
+     * Grace Ends At
+     */
+    grace_ends_at?: string | null;
+};
+
+/**
  * LoginRequest
  */
 export type LoginRequest = {
@@ -3487,6 +3639,14 @@ export type MpsBillingCreditsResponse = {
      * Total Pages
      */
     total_pages?: number;
+    /**
+     * Connected Account
+     */
+    connected_account?: boolean;
+    /**
+     * Connected Account Name
+     */
+    connected_account_name?: string | null;
 };
 
 /**
@@ -3679,6 +3839,46 @@ export type McpToolDefinition = {
      * MCP server configuration.
      */
     config: McpToolConfig;
+};
+
+/**
+ * MemberResponse
+ */
+export type MemberResponse = {
+    /**
+     * User Id
+     */
+    user_id: number;
+    /**
+     * Display Name
+     */
+    display_name?: string | null;
+    /**
+     * Email
+     */
+    email?: string | null;
+    /**
+     * Role
+     */
+    role: string;
+    /**
+     * Joined At
+     */
+    joined_at?: string | null;
+    /**
+     * Is You
+     */
+    is_you?: boolean;
+};
+
+/**
+ * MembersResponse
+ */
+export type MembersResponse = {
+    /**
+     * Members
+     */
+    members: Array<MemberResponse>;
 };
 
 /**
@@ -5334,6 +5534,28 @@ export type RewindTextChatSessionRequest = {
 };
 
 /**
+ * RoleInfo
+ */
+export type RoleInfo = {
+    /**
+     * Role
+     */
+    role: string;
+    /**
+     * Description
+     */
+    description: string;
+    /**
+     * Permissions
+     */
+    permissions: Array<string>;
+    /**
+     * Assignable
+     */
+    assignable: boolean;
+};
+
+/**
  * S3SignedUrlResponse
  */
 export type S3SignedUrlResponse = {
@@ -5669,6 +5891,16 @@ export type SuperuserWorkflowRunsListResponse = {
      * Total Pages
      */
     total_pages: number;
+};
+
+/**
+ * SwitchWorkspaceRequest
+ */
+export type SwitchWorkspaceRequest = {
+    /**
+     * Organization Id
+     */
+    organization_id: number;
 };
 
 /**
@@ -7141,6 +7373,20 @@ export type UpdateWorkflowVersionMetadataRequest = {
 };
 
 /**
+ * UpdateWorkspaceRequest
+ */
+export type UpdateWorkspaceRequest = {
+    /**
+     * Name
+     */
+    name?: string | null;
+    /**
+     * Default Member Role
+     */
+    default_member_role?: string | null;
+};
+
+/**
  * UsageHistoryResponse
  */
 export type UsageHistoryResponse = {
@@ -7782,6 +8028,10 @@ export type WorkflowCountResponse = {
      * Archived
      */
     archived: number;
+    /**
+     * Uncategorized
+     */
+    uncategorized: number;
 };
 
 /**
@@ -8497,6 +8747,46 @@ export type WorkflowVersionSummaryResponse = {
      * Published At
      */
     published_at: string | null;
+};
+
+/**
+ * WorkspaceProfileResponse
+ */
+export type WorkspaceProfileResponse = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Default Member Role
+     */
+    default_member_role: string;
+};
+
+/**
+ * WorkspaceSummary
+ */
+export type WorkspaceSummary = {
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Stack Team Id
+     */
+    stack_team_id?: string | null;
+    /**
+     * Name
+     */
+    name: string;
+    /**
+     * Role
+     */
+    role: string;
 };
 
 export type InitiateCallApiV1TelephonyInitiateCallPostData = {
@@ -10180,6 +10470,76 @@ export type GetWorkflowsApiV1WorkflowFetchGetResponses = {
 };
 
 export type GetWorkflowsApiV1WorkflowFetchGetResponse = GetWorkflowsApiV1WorkflowFetchGetResponses[keyof GetWorkflowsApiV1WorkflowFetchGetResponses];
+
+export type ListAgentsApiV1WorkflowListingGetData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: {
+        /**
+         * Status
+         */
+        status?: 'active' | 'archived';
+        /**
+         * Folder Id
+         */
+        folder_id?: number | null;
+        /**
+         * Uncategorized
+         */
+        uncategorized?: boolean;
+        /**
+         * Page
+         */
+        page?: number;
+        /**
+         * Limit
+         */
+        limit?: number;
+        /**
+         * Sort By
+         */
+        sort_by?: 'created_at' | 'id' | 'name';
+        /**
+         * Sort Order
+         */
+        sort_order?: 'asc' | 'desc';
+    };
+    url: '/api/v1/workflow/listing';
+};
+
+export type ListAgentsApiV1WorkflowListingGetErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListAgentsApiV1WorkflowListingGetError = ListAgentsApiV1WorkflowListingGetErrors[keyof ListAgentsApiV1WorkflowListingGetErrors];
+
+export type ListAgentsApiV1WorkflowListingGetResponses = {
+    /**
+     * Response List Agents Api V1 Workflow Listing Get
+     *
+     * Successful Response
+     */
+    200: Array<WorkflowListResponse>;
+};
+
+export type ListAgentsApiV1WorkflowListingGetResponse = ListAgentsApiV1WorkflowListingGetResponses[keyof ListAgentsApiV1WorkflowListingGetResponses];
 
 export type GetWorkflowApiV1WorkflowFetchWorkflowIdGetData = {
     body?: never;
@@ -12149,7 +12509,24 @@ export type GetCampaignsApiV1CampaignGetData = {
         'X-API-Key'?: string | null;
     };
     path?: never;
-    query?: never;
+    query?: {
+        /**
+         * Page
+         */
+        page?: number | null;
+        /**
+         * Limit
+         */
+        limit?: number | null;
+        /**
+         * Sort By
+         */
+        sort_by?: 'created_at' | 'id' | 'name' | 'state';
+        /**
+         * Sort Order
+         */
+        sort_order?: 'asc' | 'desc';
+    };
     url: '/api/v1/campaign/';
 };
 
@@ -16009,6 +16386,45 @@ export type GetBillingPaymentsApiV1OrganizationsBillingPaymentsGetResponses = {
 
 export type GetBillingPaymentsApiV1OrganizationsBillingPaymentsGetResponse = GetBillingPaymentsApiV1OrganizationsBillingPaymentsGetResponses[keyof GetBillingPaymentsApiV1OrganizationsBillingPaymentsGetResponses];
 
+export type GetBillingRatesApiV1OrganizationsBillingRatesGetData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/organizations/billing/rates';
+};
+
+export type GetBillingRatesApiV1OrganizationsBillingRatesGetErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetBillingRatesApiV1OrganizationsBillingRatesGetError = GetBillingRatesApiV1OrganizationsBillingRatesGetErrors[keyof GetBillingRatesApiV1OrganizationsBillingRatesGetErrors];
+
+export type GetBillingRatesApiV1OrganizationsBillingRatesGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: BillingRatesResponse;
+};
+
+export type GetBillingRatesApiV1OrganizationsBillingRatesGetResponse = GetBillingRatesApiV1OrganizationsBillingRatesGetResponses[keyof GetBillingRatesApiV1OrganizationsBillingRatesGetResponses];
+
 export type DownloadBillingInvoiceApiV1OrganizationsBillingInvoicesPaymentOrderIdPdfGetData = {
     body?: never;
     headers?: {
@@ -18171,7 +18587,7 @@ export type ListFoldersApiV1FolderGetResponses = {
      *
      * Successful Response
      */
-    200: Array<FolderResponse>;
+    200: Array<FolderListItem>;
 };
 
 export type ListFoldersApiV1FolderGetResponse = ListFoldersApiV1FolderGetResponses[keyof ListFoldersApiV1FolderGetResponses];
@@ -18365,6 +18781,41 @@ export type LoginApiV1AuthLoginPostResponses = {
 
 export type LoginApiV1AuthLoginPostResponse = LoginApiV1AuthLoginPostResponses[keyof LoginApiV1AuthLoginPostResponses];
 
+export type ChangePasswordApiV1AuthChangePasswordPostData = {
+    body: ChangePasswordRequest;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/auth/change-password';
+};
+
+export type ChangePasswordApiV1AuthChangePasswordPostErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ChangePasswordApiV1AuthChangePasswordPostError = ChangePasswordApiV1AuthChangePasswordPostErrors[keyof ChangePasswordApiV1AuthChangePasswordPostErrors];
+
+export type ChangePasswordApiV1AuthChangePasswordPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: AuthResponse;
+};
+
+export type ChangePasswordApiV1AuthChangePasswordPostResponse = ChangePasswordApiV1AuthChangePasswordPostResponses[keyof ChangePasswordApiV1AuthChangePasswordPostResponses];
+
 export type GetCurrentUserApiV1AuthMeGetData = {
     body?: never;
     headers?: {
@@ -18403,43 +18854,6 @@ export type GetCurrentUserApiV1AuthMeGetResponses = {
 };
 
 export type GetCurrentUserApiV1AuthMeGetResponse = GetCurrentUserApiV1AuthMeGetResponses[keyof GetCurrentUserApiV1AuthMeGetResponses];
-
-export type ChangePasswordApiV1AuthPasswordChangePostData = {
-    body: ChangePasswordRequest;
-    headers?: {
-        /**
-         * Authorization
-         */
-        authorization?: string | null;
-        /**
-         * X-Api-Key
-         */
-        'X-API-Key'?: string | null;
-    };
-    path?: never;
-    query?: never;
-    url: '/api/v1/auth/password/change';
-};
-
-export type ChangePasswordApiV1AuthPasswordChangePostErrors = {
-    /**
-     * Not found
-     */
-    404: unknown;
-    /**
-     * Validation Error
-     */
-    422: HttpValidationError;
-};
-
-export type ChangePasswordApiV1AuthPasswordChangePostError = ChangePasswordApiV1AuthPasswordChangePostErrors[keyof ChangePasswordApiV1AuthPasswordChangePostErrors];
-
-export type ChangePasswordApiV1AuthPasswordChangePostResponses = {
-    /**
-     * Successful Response
-     */
-    200: unknown;
-};
 
 export type ListNodeTypesApiV1NodeTypesGetData = {
     body?: never;
@@ -18523,6 +18937,364 @@ export type GetNodeTypeApiV1NodeTypesNameGetResponses = {
 };
 
 export type GetNodeTypeApiV1NodeTypesNameGetResponse = GetNodeTypeApiV1NodeTypesNameGetResponses[keyof GetNodeTypeApiV1NodeTypesNameGetResponses];
+
+export type GetAccessContextApiV1UserAccessGetData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/user/access';
+};
+
+export type GetAccessContextApiV1UserAccessGetErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetAccessContextApiV1UserAccessGetError = GetAccessContextApiV1UserAccessGetErrors[keyof GetAccessContextApiV1UserAccessGetErrors];
+
+export type GetAccessContextApiV1UserAccessGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: AccessContextResponse;
+};
+
+export type GetAccessContextApiV1UserAccessGetResponse = GetAccessContextApiV1UserAccessGetResponses[keyof GetAccessContextApiV1UserAccessGetResponses];
+
+export type SwitchWorkspaceApiV1OrganizationsSwitchPostData = {
+    body: SwitchWorkspaceRequest;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/organizations/switch';
+};
+
+export type SwitchWorkspaceApiV1OrganizationsSwitchPostErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type SwitchWorkspaceApiV1OrganizationsSwitchPostError = SwitchWorkspaceApiV1OrganizationsSwitchPostErrors[keyof SwitchWorkspaceApiV1OrganizationsSwitchPostErrors];
+
+export type SwitchWorkspaceApiV1OrganizationsSwitchPostResponses = {
+    /**
+     * Successful Response
+     */
+    200: WorkspaceSummary;
+};
+
+export type SwitchWorkspaceApiV1OrganizationsSwitchPostResponse = SwitchWorkspaceApiV1OrganizationsSwitchPostResponses[keyof SwitchWorkspaceApiV1OrganizationsSwitchPostResponses];
+
+export type ListRolesApiV1OrganizationsRolesGetData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/organizations/roles';
+};
+
+export type ListRolesApiV1OrganizationsRolesGetErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListRolesApiV1OrganizationsRolesGetError = ListRolesApiV1OrganizationsRolesGetErrors[keyof ListRolesApiV1OrganizationsRolesGetErrors];
+
+export type ListRolesApiV1OrganizationsRolesGetResponses = {
+    /**
+     * Response List Roles Api V1 Organizations Roles Get
+     *
+     * Successful Response
+     */
+    200: Array<RoleInfo>;
+};
+
+export type ListRolesApiV1OrganizationsRolesGetResponse = ListRolesApiV1OrganizationsRolesGetResponses[keyof ListRolesApiV1OrganizationsRolesGetResponses];
+
+export type DeleteWorkspaceApiV1OrganizationsCurrentDeleteData = {
+    body: DeleteWorkspaceRequest;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/organizations/current';
+};
+
+export type DeleteWorkspaceApiV1OrganizationsCurrentDeleteErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type DeleteWorkspaceApiV1OrganizationsCurrentDeleteError = DeleteWorkspaceApiV1OrganizationsCurrentDeleteErrors[keyof DeleteWorkspaceApiV1OrganizationsCurrentDeleteErrors];
+
+export type DeleteWorkspaceApiV1OrganizationsCurrentDeleteResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type DeleteWorkspaceApiV1OrganizationsCurrentDeleteResponse = DeleteWorkspaceApiV1OrganizationsCurrentDeleteResponses[keyof DeleteWorkspaceApiV1OrganizationsCurrentDeleteResponses];
+
+export type GetWorkspaceProfileApiV1OrganizationsCurrentGetData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/organizations/current';
+};
+
+export type GetWorkspaceProfileApiV1OrganizationsCurrentGetErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type GetWorkspaceProfileApiV1OrganizationsCurrentGetError = GetWorkspaceProfileApiV1OrganizationsCurrentGetErrors[keyof GetWorkspaceProfileApiV1OrganizationsCurrentGetErrors];
+
+export type GetWorkspaceProfileApiV1OrganizationsCurrentGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: WorkspaceProfileResponse;
+};
+
+export type GetWorkspaceProfileApiV1OrganizationsCurrentGetResponse = GetWorkspaceProfileApiV1OrganizationsCurrentGetResponses[keyof GetWorkspaceProfileApiV1OrganizationsCurrentGetResponses];
+
+export type UpdateWorkspaceProfileApiV1OrganizationsCurrentPatchData = {
+    body: UpdateWorkspaceRequest;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/organizations/current';
+};
+
+export type UpdateWorkspaceProfileApiV1OrganizationsCurrentPatchErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type UpdateWorkspaceProfileApiV1OrganizationsCurrentPatchError = UpdateWorkspaceProfileApiV1OrganizationsCurrentPatchErrors[keyof UpdateWorkspaceProfileApiV1OrganizationsCurrentPatchErrors];
+
+export type UpdateWorkspaceProfileApiV1OrganizationsCurrentPatchResponses = {
+    /**
+     * Successful Response
+     */
+    200: WorkspaceProfileResponse;
+};
+
+export type UpdateWorkspaceProfileApiV1OrganizationsCurrentPatchResponse = UpdateWorkspaceProfileApiV1OrganizationsCurrentPatchResponses[keyof UpdateWorkspaceProfileApiV1OrganizationsCurrentPatchResponses];
+
+export type ListMembersApiV1OrganizationsMembersGetData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/organizations/members';
+};
+
+export type ListMembersApiV1OrganizationsMembersGetErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type ListMembersApiV1OrganizationsMembersGetError = ListMembersApiV1OrganizationsMembersGetErrors[keyof ListMembersApiV1OrganizationsMembersGetErrors];
+
+export type ListMembersApiV1OrganizationsMembersGetResponses = {
+    /**
+     * Successful Response
+     */
+    200: MembersResponse;
+};
+
+export type ListMembersApiV1OrganizationsMembersGetResponse = ListMembersApiV1OrganizationsMembersGetResponses[keyof ListMembersApiV1OrganizationsMembersGetResponses];
+
+export type RemoveMemberApiV1OrganizationsMembersUserIdDeleteData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path: {
+        /**
+         * User Id
+         */
+        user_id: number;
+    };
+    query?: never;
+    url: '/api/v1/organizations/members/{user_id}';
+};
+
+export type RemoveMemberApiV1OrganizationsMembersUserIdDeleteErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type RemoveMemberApiV1OrganizationsMembersUserIdDeleteError = RemoveMemberApiV1OrganizationsMembersUserIdDeleteErrors[keyof RemoveMemberApiV1OrganizationsMembersUserIdDeleteErrors];
+
+export type RemoveMemberApiV1OrganizationsMembersUserIdDeleteResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type RemoveMemberApiV1OrganizationsMembersUserIdDeleteResponse = RemoveMemberApiV1OrganizationsMembersUserIdDeleteResponses[keyof RemoveMemberApiV1OrganizationsMembersUserIdDeleteResponses];
+
+export type LeaveWorkspaceApiV1OrganizationsLeavePostData = {
+    body?: never;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/organizations/leave';
+};
+
+export type LeaveWorkspaceApiV1OrganizationsLeavePostErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type LeaveWorkspaceApiV1OrganizationsLeavePostError = LeaveWorkspaceApiV1OrganizationsLeavePostErrors[keyof LeaveWorkspaceApiV1OrganizationsLeavePostErrors];
+
+export type LeaveWorkspaceApiV1OrganizationsLeavePostResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type LeaveWorkspaceApiV1OrganizationsLeavePostResponse = LeaveWorkspaceApiV1OrganizationsLeavePostResponses[keyof LeaveWorkspaceApiV1OrganizationsLeavePostResponses];
 
 export type HealthApiV1HealthGetData = {
     body?: never;

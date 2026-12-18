@@ -119,8 +119,10 @@ export function CampaignRuns({ campaignId, workflowId, searchParams }: CampaignR
         return () => controller.abort();
     }, [appliedFilters, authLoading, campaignId, currentPage, isAuthenticated, reloadVersion, sortBy, sortOrder]);
 
+    const listQuery = searchParams?.get('list');
     const updatePageInUrl = useCallback((page: number, filters?: ActiveFilter[], sortByParam?: string | null, sortOrderParam?: 'asc' | 'desc') => {
         const params = new URLSearchParams();
+        if (listQuery) params.set('list', listQuery);
         params.set('page', page.toString());
 
         // Add filters to URL if present
@@ -139,7 +141,7 @@ export function CampaignRuns({ campaignId, workflowId, searchParams }: CampaignR
         }
 
         router.push(`/campaigns/${campaignId}?${params.toString()}`, { scroll: false });
-    }, [router, campaignId]);
+    }, [router, campaignId, listQuery]);
 
     const handleApplyFilters = useCallback(() => {
         setIsExecutingFilters(true);

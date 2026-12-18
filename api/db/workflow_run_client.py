@@ -203,7 +203,10 @@ class WorkflowRunClient(BaseDBClient):
             workflow_query = (
                 select(WorkflowModel)
                 .options(joinedload(WorkflowModel.user))
-                .where(WorkflowModel.id == workflow_id)
+                .where(
+                    WorkflowModel.id == workflow_id,
+                    WorkflowModel.organization_id.in_(OrganizationModel.active_ids()),
+                )
             )
             if organization_id is not None:
                 workflow_query = workflow_query.where(
@@ -317,6 +320,67 @@ class WorkflowRunClient(BaseDBClient):
             await session.commit()
             return True
 
+    async def complete_workflow_run_if_initialized(
+        self,
+        run_id: int,
+        organization_id: int,
+        *,
+        gathered_context: dict,
+        call_tags: list[str],
+        usage_info: dict,
+    ) -> bool:
+        """Close a run that never left initialized; return whether it closed.
+
+        The counterpart of ``mark_workflow_run_running``: both take the row
+        lock and only move an initialized run, so exactly one of "the pipeline
+        started" and "the call ended before it could" wins.
+        """
+        async with self.async_session() as session:
+            result = await session.execute(
+                select(WorkflowRunModel)
+                .join(WorkflowModel, WorkflowRunModel.workflow_id == WorkflowModel.id)
+                .where(
+                    WorkflowRunModel.id == run_id,
+                    WorkflowModel.organization_id == organization_id,
+                )
+                .with_for_update(of=WorkflowRunModel)
+            )
+            run = result.scalar_one_or_none()
+            if (
+                run is None
+                or run.is_completed
+                or run.state != WorkflowRunState.INITIALIZED.value
+            ):
+                return False
+            existing = run.gathered_context or {}
+            run.gathered_context = {
+                **existing,
+                **gathered_context,
+                "call_tags": append_unique_tags(existing.get("call_tags"), call_tags),
+            }
+            run.usage_info = usage_info
+            run.is_completed = True
+            run.state = WorkflowRunState.COMPLETED.value
+            await session.commit()
+            return True
+
+    async def get_workflow_run_answer_state(self, run_id: int) -> tuple | None:
+        """``(is_completed, gathered_context, logs)`` for one run, or ``None``.
+
+        A three-column read for callers that poll while a call is ringing and
+        need neither the workflow nor its owner.
+        """
+        async with self.async_session() as session:
+            result = await session.execute(
+                select(
+                    WorkflowRunModel.is_completed,
+                    WorkflowRunModel.gathered_context,
+                    WorkflowRunModel.logs,
+                ).where(WorkflowRunModel.id == run_id)
+            )
+            row = result.first()
+            return tuple(row) if row else None
+
     async def get_all_workflow_runs(self) -> list[WorkflowRunModel]:
         async with self.async_session() as session:
             result = await session.execute(select(WorkflowRunModel))
@@ -369,7 +433,7 @@ class WorkflowRunClient(BaseDBClient):
                     .joinedload(WorkflowModel.user)
                     .joinedload(UserModel.selected_organization),
                 )
-                .order_by(order_clause)
+                .order_by(order_clause, WorkflowRunModel.id.desc())
                 .limit(limit)
                 .offset(offset)
             )
@@ -548,7 +612,9 @@ class WorkflowRunClient(BaseDBClient):
             # Get paginated results with filters and sorting
             order_clause = get_workflow_run_order_clause(sort_by, sort_order)
             result = await session.execute(
-                base_query.order_by(order_clause).limit(limit).offset(offset)
+                base_query.order_by(order_clause, WorkflowRunModel.id.desc())
+                .limit(limit)
+                .offset(offset)
             )
             runs = [
                 WorkflowRunResponseSchema.model_validate(
@@ -762,8 +828,11 @@ class WorkflowRunClient(BaseDBClient):
         """
         async with self.async_session() as session:
             result = await session.execute(
-                select(WorkflowRunModel).where(
-                    WorkflowRunModel.public_access_token == token
+                select(WorkflowRunModel)
+                .join(WorkflowModel, WorkflowRunModel.workflow_id == WorkflowModel.id)
+                .where(
+                    WorkflowRunModel.public_access_token == token,
+                    WorkflowModel.organization_id.in_(OrganizationModel.active_ids()),
                 )
             )
             return result.scalars().first()

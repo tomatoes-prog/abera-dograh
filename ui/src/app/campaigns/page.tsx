@@ -2,11 +2,12 @@
 
 import { Plus } from 'lucide-react';
 import { useRouter } from 'next/navigation';
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 
 import { getCampaignsApiV1CampaignGet } from '@/client/sdk.gen';
 import type { CampaignsResponse } from '@/client/types.gen';
 import { PageLayout, PageSection } from '@/components/layout/PageLayout';
+import { TABLE_PAGE_SIZE, TablePagination, useTableControls } from '@/components/TableControls';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -19,21 +20,38 @@ import {
 } from '@/components/ui/table';
 import { useOrganizationTimezone } from '@/hooks/useOrganizationTimezone';
 import { useCopy } from "@/i18n/LocaleProvider";
-import { useUiLocale } from "@/i18n/LocaleProvider";
+import { detailFromError } from '@/lib/apiError';
 import { useAuth } from '@/lib/auth';
+import { campaignPath } from '@/lib/campaignNavigation';
 import { formatDate } from '@/lib/dateTime';
 
+function CampaignsLoading() {
+    return (
+        <div className="animate-pulse space-y-3">
+            {[...Array(5)].map((_, i) => (
+                <div key={i} className="h-12 bg-muted rounded"></div>
+            ))}
+        </div>
+    );
+}
 
 export default function CampaignsPage() {
-    const { locale } = useUiLocale();
+    return <Suspense fallback={<CampaignsLoading />}><CampaignList /></Suspense>;
+}
+
+function CampaignList() {
     const copy = useCopy();
-    const { user, getAccessToken, redirectToLogin, loading } = useAuth();
+    const { user, redirectToLogin, loading } = useAuth();
     const organizationTimezone = useOrganizationTimezone();
     const router = useRouter();
 
     const [campaignsData, setCampaignsData] = useState<CampaignsResponse | null>(null);
     const [isLoading, setIsLoading] = useState(true);
-    const hasFetched = useRef(false);
+    const [retry, setRetry] = useState(0);
+    const [error, setError] = useState<string | null>(null);
+    const { page, sortBy, sortOrder, changePage, sortableHeader } = useTableControls(
+        '/campaigns', ['created_at', 'id', 'name', 'state'] as const,
+    );
 
     // Redirect if not authenticated
     useEffect(() => {
@@ -42,38 +60,39 @@ export default function CampaignsPage() {
         }
     }, [loading, user, redirectToLogin]);
 
-    // Fetch campaigns once when user is ready
     useEffect(() => {
-        if (loading || !user || hasFetched.current) {
-            return;
-        }
-        hasFetched.current = true;
+        if (loading || !user) return;
+        const controller = new AbortController();
+        const { signal } = controller;
 
         const fetchCampaigns = async () => {
             setIsLoading(true);
+            setError(null);
             try {
-                const accessToken = await getAccessToken();
                 const response = await getCampaignsApiV1CampaignGet({
-                    headers: {
-                        'Authorization': `Bearer ${accessToken}`,
-                    }
+                    query: { page, limit: TABLE_PAGE_SIZE, sort_by: sortBy, sort_order: sortOrder },
+                    signal,
                 });
-
-                if (response.data) {
-                    setCampaignsData(response.data);
+                if (signal.aborted) return;
+                if (response.error || !response.data) {
+                    setError(detailFromError(response.error, 'Failed to fetch campaigns'));
+                    return;
                 }
-            } catch (error) {
-                console.error('Failed to fetch campaigns:', error);
+                setCampaignsData(response.data);
+            } catch {
+                if (!signal.aborted) setError(copy("Failed to fetch campaigns"));
             } finally {
-                setIsLoading(false);
+                if (!signal.aborted) setIsLoading(false);
             }
         };
 
-        fetchCampaigns();
-    }, [loading, user, getAccessToken]);
+        void fetchCampaigns();
+        return () => controller.abort();
+    }, [loading, user, page, sortBy, sortOrder, retry, copy]);
 
     const handleRowClick = (campaignId: number) => {
-        router.push(`/campaigns/${campaignId}`);
+        const list = new URLSearchParams({ page: String(page), sort_by: sortBy, sort_order: sortOrder });
+        router.push(campaignPath(campaignId, list.toString()));
     };
 
     const handleCreateCampaign = () => {
@@ -103,22 +122,23 @@ export default function CampaignsPage() {
                 actions={<Button onClick={handleCreateCampaign}><Plus className="h-4 w-4" />{copy("Create Campaign")}</Button>}>
 
                 {isLoading ? (
-                    <div className="animate-pulse space-y-3">
-                        {[...Array(5)].map((_, i) => (
-                            <div key={i} className="h-12 bg-muted rounded"></div>
-                        ))}
+                    <CampaignsLoading />
+                ) : error ? (
+                    <div className="space-y-3 py-8 text-center">
+                        <p role="alert" className="text-destructive">{error}</p>
+                        <Button variant="outline" onClick={() => setRetry(value => value + 1)}>{copy("Retry")}</Button>
                     </div>
                 ) : campaignsData && campaignsData.campaigns.length > 0 ? (
-                    <div className="overflow-x-auto">
+                    <>
                         <Table>
                             <TableHeader>
                                 <TableRow>
-                                    <TableHead>{copy("ID")}</TableHead>
-                                    <TableHead>{copy("Name")}</TableHead>
+                                    {sortableHeader('id', copy("ID"))}
+                                    {sortableHeader('name', copy("Name"))}
                                     <TableHead>{copy("Workflow")}</TableHead>
-                                    <TableHead>{copy("State")}</TableHead>
+                                    {sortableHeader('state', copy("State"))}
                                     <TableHead>{copy("Progress")}</TableHead>
-                                    <TableHead>{copy("Created")}</TableHead>
+                                    {sortableHeader('created_at', copy("Created"))}
                                     <TableHead className="text-right">{copy("Action")}</TableHead>
                                 </TableRow>
                             </TableHeader>
@@ -159,7 +179,10 @@ export default function CampaignsPage() {
                                 ))}
                             </TableBody>
                         </Table>
-                    </div>
+                        <TablePagination currentPage={page} totalPages={campaignsData.total_pages} onPageChange={changePage} />
+                    </>
+                ) : page > 1 ? (
+                    <Button variant="outline" onClick={() => changePage(1)}>{copy("Back to first page")}</Button>
                 ) : (
                     <div className="text-center py-8">
                         <p className="mb-4">{copy("No campaigns found")}</p>
