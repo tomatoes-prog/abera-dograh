@@ -34,7 +34,7 @@ async def test_retries_keep_existing_password_and_organization(monkeypatch):
     create_user.assert_not_awaited()
     update_selected.assert_not_awaited()
     get_org.assert_awaited_once_with(org_provider_id="abera_sub_123", user_id=4)
-    add_member.assert_awaited_once_with(4, 8)
+    add_member.assert_awaited_once_with(4, 8, role="owner")
 
 
 @pytest.mark.asyncio
