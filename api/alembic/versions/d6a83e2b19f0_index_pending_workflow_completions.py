@@ -1,14 +1,14 @@
 """Index unfinished post-call processing for recovery.
 
 Revision ID: d6a83e2b19f0
-Revises: c82d4f6a9b10
+Revises: d9e621a7f304
 """
 
 import sqlalchemy as sa
 from alembic import op
 
 revision = "d6a83e2b19f0"
-down_revision = "c82d4f6a9b10"
+down_revision = "d9e621a7f304"
 branch_labels = None
 depends_on = None
 

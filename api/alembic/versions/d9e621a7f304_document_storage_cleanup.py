@@ -1,7 +1,7 @@
 """Durable knowledge-base upload and cleanup intents.
 
 Revision ID: d9e621a7f304
-Revises: 7382d3120bcd
+Revises: c82d4f6a9b10
 """
 
 import hashlib
@@ -13,7 +13,7 @@ import sqlalchemy as sa
 from alembic import op
 
 revision = "d9e621a7f304"
-down_revision = "7382d3120bcd"
+down_revision = "c82d4f6a9b10"
 branch_labels = None
 depends_on = None
 
