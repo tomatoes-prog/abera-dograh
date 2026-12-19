@@ -27,6 +27,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -439,22 +440,32 @@ def run_muse(
         "--yolo",
     ]
     log_line(f"Invocando Muse headless (timeout {timeout_seconds}s)...")
-    proc = subprocess.run(
-        args,
-        cwd=str(runner.repo),
-        capture_output=True,
-        text=True,
-        timeout=timeout_seconds,
-    )
-    combined = (
-        f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}\nexit={proc.returncode}\n"
-    )
-    log_file.write_text(combined, encoding="utf-8")
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"Muse exec salió con código {proc.returncode}. Log completo en {log_file}."
+    # Stream output straight to the log file so a human can tail it live
+    # during the (often hour-long) session instead of seeing nothing.
+    with open(log_file, "w", encoding="utf-8") as log_handle:
+        proc = subprocess.Popen(
+            args,
+            cwd=str(runner.repo),
+            stdout=log_handle,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
         )
-    return parse_muse_result(proc.stdout + "\n" + proc.stderr)
+        try:
+            returncode = proc.wait(timeout=timeout_seconds)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+            raise
+    with open(log_file, "a", encoding="utf-8") as log_handle:
+        log_handle.write(f"\nexit={returncode}\n")
+    if returncode != 0:
+        raise RuntimeError(
+            f"Muse exec salió con código {returncode}. Log completo en {log_file}."
+        )
+    return parse_muse_result(log_file.read_text(encoding="utf-8"))
 
 
 def verify_after_muse(

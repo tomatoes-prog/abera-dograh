@@ -51,7 +51,14 @@ Códigos de salida: `0` ok/sin novedades, `2` detenido por conflicto
 
 Estado y logs viven fuera del repo: `~/.local/state/abera-dograh-sync/`
 (`state.json`, `run.lock`, `logs/` con salida completa de cada sesión de
-Muse y su JSON). Nunca se commitean.
+Muse y su JSON). Nunca se commitean. Para seguir una corrida en vivo:
+
+```bash
+ls -lt ~/.local/state/abera-dograh-sync/logs/ | head   # corridas recientes
+tail -f ~/.local/state/abera-dograh-sync/logs/run-*.log  # orquestador (en vivo)
+tail -f ~/.local/state/abera-dograh-sync/logs/muse-*.log # sesión Muse (en vivo)
+cat ~/.local/state/abera-dograh-sync/state.json         # último estado
+```
 
 ## Telegram (una sola vez)
 
