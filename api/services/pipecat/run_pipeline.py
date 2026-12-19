@@ -22,11 +22,13 @@ from api.schemas.workflow_configurations import (
     WorkflowConfigurationDefaults,
 )
 from api.services.call_concurrency import call_concurrency
+from api.services.configuration.options.google import GEMINI_LIVE_DUPLEX
 from api.services.configuration.registry import ServiceProviders
 from api.services.integrations import (
     IntegrationRuntimeContext,
     create_runtime_sessions,
 )
+from api.services.observability import mps_voice
 from api.services.observability.active_calls import (
     register_active_call as register_worker_active_call,
 )
@@ -269,7 +271,12 @@ def _create_non_realtime_user_turn_stop_strategies(
 def _create_realtime_user_turn_config(provider: str, model: str | None = None):
     """Return user turn strategies and optional local VAD for realtime providers."""
 
-    if provider == ServiceProviders.OPENAI_REALTIME.value and model == "gpt-live-1":
+    if (
+        provider == ServiceProviders.OPENAI_REALTIME.value and model == "gpt-live-1"
+    ) or (
+        provider == ServiceProviders.GOOGLE_REALTIME.value
+        and (model or "").removeprefix("models/") == GEMINI_LIVE_DUPLEX
+    ):
         # Live keeps listening while speaking and handles barge-in itself.
         return (
             UserTurnStrategies(
@@ -964,7 +971,9 @@ async def _run_pipeline_impl(
         logger.info("Disabling context_compaction_enabled for realtime workflow run")
         context_compaction_enabled = False
 
+    voice_tracker = mps_voice.VoiceTracker(user_config, mps_correlation_id)
     engine = PipecatEngine(
+        on_agent_configured=voice_tracker.update,
         llm=llm,
         inference_llm=inference_llm,
         variable_extraction_llm=variable_extraction_llm,
@@ -1440,8 +1449,8 @@ async def _run_pipeline_impl(
     register_audio_data_handler(audio_buffer, workflow_run_id, in_memory_audio_buffer)
 
     try:
-        # Run the pipeline
-        await run_worker_runner(worker_runner, task)
+        with voice_tracker:
+            await run_worker_runner(worker_runner, task)
         logger.info(f"Task completed for run {workflow_run_id}")
     except asyncio.CancelledError:
         logger.warning("Received CancelledError in _run_pipeline")

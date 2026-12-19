@@ -83,7 +83,12 @@ async def lifespan(app: FastAPI):
         await sync_manager.start()
         set_worker_sync_manager(sync_manager)
 
-        from api.services.observability import loop_exceptions, loop_lag, metrics
+        from api.services.observability import (
+            loop_exceptions,
+            loop_lag,
+            metrics,
+            mps_voice,
+        )
         from api.services.observability.call_events import (
             delivery as call_event_delivery,
         )
@@ -92,7 +97,15 @@ async def lifespan(app: FastAPI):
 
         # Event-loop lag gauge — per-pod saturation signal read off
         # /health/active-calls during autoscaling load tests.
+        mps_voice.start()
         metrics.start()
+        runtime = metrics.get_runtime()
+        if runtime is not None:
+            from api.db import db_client
+
+            database_metrics = db_client.instrument_database(
+                runtime.provider.get_meter("dograh.database")
+            )
         loop_lag.start()
         # Routes exceptions that escape tasks and timer callbacks; demotes one
         # known aioice teardown race and leaves everything else at ERROR.
@@ -109,6 +122,7 @@ async def lifespan(app: FastAPI):
 
             await finish_streaming_text_chat_turns()
             await call_event_delivery.shutdown()
+            await mps_voice.shutdown()
             try:
                 await sync_manager.stop()
             finally:
@@ -119,6 +133,8 @@ async def lifespan(app: FastAPI):
                         await close_prompt_cache()
                 finally:
                     await loop_lag.stop()
+                    if runtime is not None:
+                        database_metrics.close()
                     metrics.stop()
 
 

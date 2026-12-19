@@ -1,3 +1,4 @@
+import json
 from functools import lru_cache
 from typing import Any, Dict, List
 
@@ -5,6 +6,31 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from api.constants import ABERA_DB_POOL_SIZE, DATABASE_URL, DEPLOYMENT_MODE
+from api.db.metrics import DatabaseMetrics, MeasuredPool
+
+
+def _strip_nul(value: Any) -> Any:
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, dict):
+        return {_strip_nul(k): _strip_nul(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_strip_nul(v) for v in value]
+    return value
+
+
+def json_serializer(value: Any) -> str:
+    """Serialize JSON/JSONB bind values without NUL characters.
+
+    Postgres stores ``\\u0000`` in a ``json`` column but then rejects it in
+    every ``->``/``->>`` on that row, so one LLM reply with a NUL breaks any
+    scan that touches the row; ``jsonb`` rejects the write outright.
+    """
+    encoded = json.dumps(value)
+    # json.dumps always escapes NUL as \\u0000; skip the walk for clean values.
+    if "\\u0000" not in encoded:
+        return encoded
+    return json.dumps(_strip_nul(value))
 
 
 @lru_cache(maxsize=1)
@@ -14,20 +40,31 @@ def _managed_engine():
     # within the tenant's PostgreSQL connection limit of ten.
     return create_async_engine(
         DATABASE_URL,
+        poolclass=MeasuredPool,
         pool_pre_ping=True,
         pool_size=ABERA_DB_POOL_SIZE,
         max_overflow=0,
         pool_timeout=15,
         pool_recycle=300,
+        json_serializer=json_serializer,
     )
 
 
 class BaseDBClient:
+    def instrument_database(self, meter) -> DatabaseMetrics:
+        """Attach process-local observers. Close the handle before shutting down the meter."""
+        return DatabaseMetrics(self.engine, meter)
+
     def __init__(self):
         self.engine = (
             _managed_engine()
             if DEPLOYMENT_MODE == "abera"
-            else create_async_engine(DATABASE_URL, pool_pre_ping=True)
+            else create_async_engine(
+                DATABASE_URL,
+                poolclass=MeasuredPool,
+                pool_pre_ping=True,
+                json_serializer=json_serializer,
+            )
         )
         self.async_session = async_sessionmaker(bind=self.engine)
 

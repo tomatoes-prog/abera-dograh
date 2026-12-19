@@ -84,6 +84,10 @@ if DEPLOYMENT_MODE == "abera" and not 1 <= ABERA_DB_POOL_SIZE <= 2:
     raise ValueError(
         "ABERA_DB_POOL_SIZE must be 1 or 2 for the ten-connection tenant budget"
     )
+# Give every hosted organization a Plivo subaccount at signup. Off until this
+# deployment's MPS core holds a Plivo main account; turning it on also reaches
+# existing organizations, on their next authenticated request.
+MANAGED_PLIVO_ENABLED = os.getenv("MANAGED_PLIVO_ENABLED", "false").lower() == "true"
 CORS_ALLOWED_ORIGINS = [
     o.strip() for o in os.getenv("CORS_ALLOWED_ORIGINS", "").split(",") if o.strip()
 ]
@@ -106,6 +110,7 @@ DOGRAH_DEPLOYMENT_ID = os.getenv(
     "DOGRAH_DEPLOYMENT_ID", "oss" if DEPLOYMENT_MODE == "oss" else "us"
 )
 DOGRAH_DEVOPS_SECRET = os.getenv("DOGRAH_DEVOPS_SECRET") or None
+METRICS_SCRAPE_TOKEN = os.getenv("METRICS_SCRAPE_TOKEN")
 ENABLE_PROMETHEUS_METRICS = (
     os.getenv("ENABLE_PROMETHEUS_METRICS", "false").lower() == "true"
 )
