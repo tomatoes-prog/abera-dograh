@@ -84,7 +84,7 @@ class FakeTelegram:
 
 
 FAKE_MUSE_CODE = """
-import json, os, subprocess, sys
+import json, os, subprocess, sys, time
 
 marker = os.environ.get("FAKE_MUSE_MARKER", "")
 if marker:
@@ -125,6 +125,14 @@ elif mode == "conflict":
         decisions_needed=["Elegir flujo de billing: A o B"],
         conflicts_resolved=["api/billing.py: ambas ramas cambian la puerta"],
     )))
+elif mode == "slow":
+    print("corriendo pytest en api/tests...", flush=True)
+    time.sleep(3)
+    subprocess.run(
+        ["git", "-c", "user.name=tests", "-c", "user.email=tests@example.invalid",
+         "merge", "--no-edit", "upstream/main"],
+        check=True, capture_output=True, text=True)
+    print(json.dumps(result()))
 elif mode == "garbage":
     print("esto no es json")
 else:
@@ -306,6 +314,17 @@ class SyncUpstreamTests(unittest.TestCase):
         self.assertIn("evil.py", joined)
         self.assertEqual(self.state()["last_status"], "blocked_injection")
 
+    def test_progress_message_during_slow_session(self) -> None:
+        self.advance_upstream()
+        os.environ["FAKE_MUSE_MODE"] = "slow"
+        os.environ["SYNC_PROGRESS_MINUTES"] = "0.02"  # ~1.2 s for the test
+        code = self.run_sync()
+        self.assertEqual(code, sync.EXIT_OK)
+        self.assertTrue(
+            any("sigue en marcha" in t for t in self.telegram.texts()),
+            "Durante la sesión debió llegar un mensaje intermedio de avance",
+        )
+
     def test_check_only_never_calls_muse(self) -> None:
         self.advance_upstream()
         code = self.run_sync("--check-only")
@@ -365,6 +384,51 @@ class PureHelperTests(unittest.TestCase):
     def test_sanitize_commit_line_collapses_whitespace(self) -> None:
         self.assertEqual(sync.sanitize_commit_line("a\nb\t c  "), "a b c")
         self.assertLessEqual(len(sync.sanitize_commit_line("x" * 500)), 200)
+
+    def test_cleanup_old_logs_keeps_only_today(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            logs = Path(tmp)
+            for name in (
+                "run-20261218-080001.log",
+                "muse-20261218-080112.json",
+                "run-20261219-080001.log",
+                "muse-20261219-090000.log",
+                "prompt-rendered.md",
+            ):
+                (logs / name).write_text("x", encoding="utf-8")
+            removed = sync.cleanup_old_logs(logs, "20261219")
+            self.assertEqual(removed, 2)
+            remaining = sorted(p.name for p in logs.iterdir())
+            self.assertEqual(
+                remaining,
+                [
+                    "muse-20261219-090000.log",
+                    "prompt-rendered.md",
+                    "run-20261219-080001.log",
+                ],
+            )
+
+    def test_classify_stage_plain_language(self) -> None:
+        self.assertIn("pruebas", sync.classify_stage("... pytest ..."))
+        self.assertIn("traduciendo", sync.classify_stage("copy( en page.tsx"))
+        self.assertIn("trabajando", sync.classify_stage(""))
+
+    def test_conflict_message_plain_first(self) -> None:
+        result = {
+            "summary_es": "Resumen simple.",
+            "upstream_from": "aaaaaaa",
+            "upstream_to": "bbbbbbb",
+            "decisions_needed": ["Elegir X o Y: si X, pasa A; si Y, pasa B"],
+            "conflicts_resolved": ["api/billing.py: detalle tecnico"],
+        }
+        text = sync.msg_conflict(result)
+        self.assertLess(
+            text.index("En palabras simples"), text.index("Detalle técnico")
+        )
+        self.assertIn("Elegir X o Y", text)
+        self.assertLess(
+            text.index("Qué necesito que decidas"), text.index("Detalle técnico")
+        )
 
     def test_split_message_respects_limit(self) -> None:
         text = "\n".join(f"linea {i} " + "x" * 50 for i in range(300))

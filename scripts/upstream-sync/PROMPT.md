@@ -171,7 +171,13 @@ Tu mensaje final debe ser SOLO el JSON del esquema de salida (sin texto
 adicional), porque un programa lo parsea. Campos:
 
 - `status`: `merged` | `conflict_needs_decision` | `failed`.
-- `summary_es`: resumen breve en español (máx. 600 caracteres) de qué pasó.
+- `summary_es`: resumen breve en español (máx. 600 caracteres) de qué pasó,
+  escrito para una persona NO técnica: explica primero en palabras simples
+  qué va a notar o qué se decidió, y solo después el detalle. Nada de jerga
+  ni nombres de archivo en la primera frase.
+- `decisions_needed`: cada decisión en palabras simples, como "el upstream
+  quiere X y aquí se decidió Y por esto; si eliges X pasará A, si eliges Y
+  pasará B". Los nombres de archivo van al final, como referencia.
 - `upstream_from`, `upstream_to`: SHAs cortos que fusionaste (o intentaste).
 - `merge_commit`: SHA corto del commit creado, o null si no hubo commit.
 - `pushed`: true solo si el push terminó bien.

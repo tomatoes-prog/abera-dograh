@@ -30,6 +30,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -442,6 +443,10 @@ def run_muse(
     log_line(f"Invocando Muse headless (timeout {timeout_seconds}s)...")
     # Stream output straight to the log file so a human can tail it live
     # during the (often hour-long) session instead of seeing nothing.
+    try:
+        progress_minutes = float(env("SYNC_PROGRESS_MINUTES", "30"))
+    except ValueError:
+        progress_minutes = 30.0
     with open(log_file, "w", encoding="utf-8") as log_handle:
         proc = subprocess.Popen(
             args,
@@ -450,6 +455,24 @@ def run_muse(
             stderr=subprocess.STDOUT,
             start_new_session=True,
         )
+        stop = threading.Event()
+        watcher = None
+        if progress_minutes > 0 and load_telegram_config() is not None:
+            started = time.monotonic()
+
+            def send_progress() -> None:
+                while proc.poll() is None and not stop.wait(progress_minutes * 60):
+                    elapsed = int((time.monotonic() - started) // 60)
+                    try:
+                        tail = log_file.read_bytes()[-8192:].decode(
+                            "utf-8", errors="replace"
+                        )
+                    except OSError:
+                        tail = ""
+                    send_telegram(msg_progress(elapsed, classify_stage(tail)))
+
+            watcher = threading.Thread(target=send_progress, daemon=True)
+            watcher.start()
         try:
             returncode = proc.wait(timeout=timeout_seconds)
         except subprocess.TimeoutExpired:
@@ -459,6 +482,10 @@ def run_muse(
                 pass
             proc.wait()
             raise
+        finally:
+            stop.set()
+            if watcher is not None:
+                watcher.join(timeout=5)
     with open(log_file, "a", encoding="utf-8") as log_handle:
         log_handle.write(f"\nexit={returncode}\n")
     if returncode != 0:
@@ -529,6 +556,47 @@ def comment_pr(result: dict, pr_number: int) -> None:
         log_line(f"gh pr comment falló (no fatal): {exc}")
 
 
+def cleanup_old_logs(logs_dir: Path, today: str) -> int:
+    """Delete run/muse logs from previous days; today's files stay.
+
+    Called at the start of each run so the logs directory only ever holds
+    the current day (plus the overwritten prompt-rendered.md). Returns the
+    number of files removed.
+    """
+    removed = 0
+    for path in logs_dir.glob("*"):
+        match = re.match(r"(run|muse)-(\d{8})-", path.name)
+        if match and match.group(2) != today and path.is_file():
+            path.unlink()
+            removed += 1
+    return removed
+
+
+def classify_stage(tail_text: str) -> str:
+    """Plain-language guess of what the Muse session is doing, from its log tail."""
+    recent = tail_text[-4000:].lower()
+    if any(word in recent for word in ("pytest", "vitest", "corriendo pruebas")):
+        return "ejecutando las pruebas automáticas"
+    if "copy(" in recent or "catálogo" in recent or "i18n" in recent:
+        return "traduciendo los textos nuevos de la interfaz"
+    if "docker build" in recent or "building image" in recent:
+        return "construyendo las imágenes de la aplicación"
+    if any(word in recent for word in ("ruff", "eslint", "lint")):
+        return "ajustando el formato del código"
+    if "git push" in recent or "pusheado" in recent:
+        return "subiendo el resultado al repositorio"
+    if any(word in recent for word in ("merge", "conflict", "conflicto", "fusion")):
+        return "fusionando los cambios y resolviendo diferencias"
+    return "trabajando en la fusión"
+
+
+def msg_progress(elapsed_minutes: int, stage: str) -> str:
+    return (
+        f"Dograh sync: sigue en marcha (hace {elapsed_minutes} min).\n"
+        f"Ahora: {stage}. Te aviso el resultado al terminar."
+    )
+
+
 def msg_start(branch: str) -> str:
     return (
         "Dograh sync diario: iniciando escaneo.\n"
@@ -567,7 +635,10 @@ def msg_merged(result: dict, branch: str, do_push: bool) -> str:
 def msg_conflict(result: dict) -> str:
     lines = [
         "Dograh sync diario: DETENIDO, necesita tu decisión.",
-        "Muse no fusionó y no hizo push. Nada cambió en el repo.",
+        "En palabras simples: el cambio nuevo del upstream toca algo que en "
+        "esta copia ya se había cambiado a propósito. Las dos versiones no "
+        "pueden quedar a la vez, así que no se fusionó nada y el repositorio "
+        "quedó como estaba.",
         "",
         result.get("summary_es", ""),
         f"Upstream intentado: {result.get('upstream_from', '?')} → "
@@ -575,11 +646,11 @@ def msg_conflict(result: dict) -> str:
     ]
     if result.get("decisions_needed"):
         lines.append("")
-        lines.append("Decisiones necesarias:")
+        lines.append("Qué necesito que decidas (en palabras simples):")
         lines.extend(f"- {item}" for item in result["decisions_needed"][:15])
     if result.get("conflicts_resolved"):
         lines.append("")
-        lines.append("Conflictos encontrados:")
+        lines.append("Detalle técnico (para quien lo revise después):")
         lines.extend(f"- {item}" for item in result["conflicts_resolved"][:15])
     return "\n".join(lines)
 
@@ -666,6 +737,9 @@ def main(argv: list[str] | None = None) -> int:
             ok = notify("Dograh sync diario: mensaje de prueba. Telegram funciona.")
             return EXIT_OK if ok else EXIT_FAILED
 
+        removed = cleanup_old_logs(sdir / "logs", datetime.now().strftime("%Y%m%d"))
+        if removed:
+            log_line(f"Limpieza diaria de logs: {removed} archivos viejos borrados.")
         notify(msg_start(args.branch))
         log_line(f"Inicio. Repo={repo} rama={args.branch}")
         error = preflight(runner, args.branch)

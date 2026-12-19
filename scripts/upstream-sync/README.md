@@ -60,6 +60,13 @@ tail -f ~/.local/state/abera-dograh-sync/logs/muse-*.log # sesión Muse (en vivo
 cat ~/.local/state/abera-dograh-sync/state.json         # último estado
 ```
 
+Cada corrida borra los logs de días anteriores, así que la carpeta solo
+conserva el día en curso. Además del mensaje de inicio y el de resultado,
+durante una fusión larga Telegram recibe un mensaje intermedio de avance
+cada 30 minutos (etapa actual en palabras simples; ajusta o apaga con
+`SYNC_PROGRESS_MINUTES=0`). Los mensajes de conflicto explican primero la
+situación en palabras simples y dejan el detalle técnico al final.
+
 ## Telegram (una sola vez)
 
 1. Habla con [@BotFather](https://t.me/BotFather) → `/newbot` → guarda el token.
