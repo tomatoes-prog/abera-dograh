@@ -14,9 +14,9 @@ import {
     reactivateApiKeyApiV1UserApiKeysApiKeyIdReactivatePut
 } from '@/client/sdk.gen';
 import type { ApiKeyResponse, CreateApiKeyResponse, CreateServiceKeyResponse,ServiceKeyResponse } from '@/client/types.gen';
+import { PageLayout, PageSection } from '@/components/layout/PageLayout';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -25,6 +25,7 @@ import { useAppConfig } from '@/context/AppConfigContext';
 import { useOrganizationTimezone } from '@/hooks/useOrganizationTimezone';
 import { useCopy } from "@/i18n/LocaleProvider";
 import { useUiLocale } from "@/i18n/LocaleProvider";
+import { detailFromError } from '@/lib/apiError';
 import { useAuth } from '@/lib/auth';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { formatDateTime } from '@/lib/dateTime';
@@ -35,10 +36,11 @@ export default function APIKeysPage() {
     const { locale } = useUiLocale();
     const copy = useCopy();
     const { user, getAccessToken, redirectToLogin, loading } = useAuth();
-    const { config } = useAppConfig();
+    const { config, loading: configLoading } = useAppConfig();
     const organizationTimezone = useOrganizationTimezone();
     const isOSS = config?.deploymentMode === 'oss';
     const vendorServicesEnabled = config?.dograhMpsEnabled === true;
+    const canManageServiceKeys = !configLoading && config !== null && !isOSS && vendorServicesEnabled;
 
     logger.debug('[APIKeysPage] Component render', {
         loading,
@@ -62,6 +64,7 @@ export default function APIKeysPage() {
     const [showCreatedKeyDialog, setShowCreatedKeyDialog] = useState(false);
     const [showCreatedServiceKeyDialog, setShowCreatedServiceKeyDialog] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const [createServiceKeyError, setCreateServiceKeyError] = useState<string | null>(null);
 
     // Redirect if not authenticated
     useEffect(() => {
@@ -119,8 +122,9 @@ export default function APIKeysPage() {
             userId: user?.id
         });
 
-        if (loading || !user || !vendorServicesEnabled) {
-            setIsServiceKeysLoading(false);
+        // Wait until this deployment is confirmed to be Dograh Cloud.
+        if (loading || !user || !canManageServiceKeys) {
+            logger.debug('[APIKeysPage] fetchServiceKeys - waiting for authenticated cloud deployment');
             return;
         }
 
@@ -149,7 +153,7 @@ export default function APIKeysPage() {
         } finally {
             setIsServiceKeysLoading(false);
         }
-    }, [loading, user, getAccessToken, showServiceArchived, vendorServicesEnabled, copy]);
+    }, [loading, user, getAccessToken, showServiceArchived, canManageServiceKeys, vendorServicesEnabled, copy]);
 
     useEffect(() => {
         logger.debug('[APIKeysPage] useEffect for fetchApiKeys triggered');
@@ -193,14 +197,20 @@ export default function APIKeysPage() {
         }
     };
 
+    const handleCreateServiceDialogOpenChange = (open: boolean) => {
+        setCreateServiceKeyError(null);
+        setIsCreateServiceDialogOpen(open);
+    };
+
     const handleCreateServiceKey = async () => {
+        if (!canManageServiceKeys) return;
         if (!newServiceKeyName.trim()) {
-            setError(copy("Please enter a name for the service key"));
+            setCreateServiceKeyError(copy("Please enter a name for the service key"));
             return;
         }
 
         try {
-            setError(null);
+            setCreateServiceKeyError(null);
             const accessToken = await getAccessToken();
 
             const response = await createServiceKeyApiV1UserServiceKeysPost({
@@ -213,15 +223,20 @@ export default function APIKeysPage() {
                 }
             });
 
+            if (response.error) {
+                setCreateServiceKeyError(detailFromError(response.error, 'Failed to create service key'));
+                return;
+            }
+
             if (response.data) {
                 setCreatedServiceKey(response.data);
-                setIsCreateServiceDialogOpen(false);
+                handleCreateServiceDialogOpenChange(false);
                 setShowCreatedServiceKeyDialog(true);
                 setNewServiceKeyName('');
                 fetchServiceKeys();
             }
         } catch (err) {
-            setError(copy("Failed to create service key"));
+            setCreateServiceKeyError(copy("Failed to create service key"));
             console.error('Error creating service key:', err);
         }
     };
@@ -248,6 +263,7 @@ export default function APIKeysPage() {
     };
 
     const handleArchiveServiceKey = async (keyId: string) => {
+        if (!canManageServiceKeys) return;
         try {
             setError(null);
             const accessToken = await getAccessToken();
@@ -310,238 +326,218 @@ export default function APIKeysPage() {
     // Don't render content until auth is loaded
     if (loading || !user) {
         return (
-            <div className="min-h-screen flex items-center justify-center">
+            <PageLayout title={copy("Developer Portal")}>
                 <div className="space-y-4">
                     <Skeleton className="h-12 w-64" />
-                    <Skeleton className="h-64 w-96" />
+                    <Skeleton className="h-64 w-full" />
                 </div>
-            </div>
+            </PageLayout>
         );
     }
 
-    // In OSS mode, check if there's already an active service key
-    const activeServiceKeys = serviceKeys.filter(key => !key.archived_at);
-    const canCreateServiceKey = !isOSS || activeServiceKeys.length === 0;
-    const showServiceKeyArchiveControls = !isOSS;
-
     return (
-        <div className="min-h-screen">
-            <div className="container mx-auto px-4 py-8">
-                <div className="max-w-6xl mx-auto">
-                    <div className="mb-8">
-                        <h1 className="text-3xl font-bold mb-2">{copy("Developer Portal")}</h1>
-                        <p className="text-muted-foreground">{copy("Manage your API keys to access Dograh services programmatically")}</p>
-                    </div>
+        <>
+            <PageLayout title={copy("Developer Portal")} description={isOSS
+                ? copy("Manage API keys for accessing this Dograh installation.")
+                : copy("Manage your API keys to access Dograh services programmatically")}>
 
-                    {error && (
-                        <div className="mb-4 p-4 bg-destructive/10 border border-destructive/20 rounded-lg text-destructive">
-                            {error}
+                {error && (
+                    <div className="mb-4 p-4 bg-destructive/10 border border-destructive/20 rounded-lg text-destructive">
+                        {error}
+                    </div>
+                )}
+
+                <PageSection title={copy("API Keys")}
+                    description={copy("Create and manage API keys for your organization")}
+                    actions={<><Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => setShowArchived(!showArchived)}
+                    >
+                        {showArchived ? <Eye className="w-4 h-4 mr-2" /> : <EyeOff className="w-4 h-4 mr-2" />}
+                        {showArchived ? copy("Hide") : copy("Show")}{copy(" Archived")}
+                    </Button>
+                        <Button
+                            onClick={() => setIsCreateDialogOpen(true)}
+                            size="sm"
+                        >
+                            <Plus className="w-4 h-4 mr-2" />
+                            {copy("Create New Key")}
+                        </Button></>}>
+                    {isLoading ? (
+                        <div className="space-y-4">
+                            {[1, 2, 3].map((i) => (
+                                <div key={i} className="flex items-center justify-between p-4 border rounded-lg">
+                                    <div className="space-y-2">
+                                        <Skeleton className="h-4 w-32" />
+                                        <Skeleton className="h-3 w-24" />
+                                    </div>
+                                    <Skeleton className="h-8 w-20" />
+                                </div>
+                            ))}
+                        </div>
+                    ) : apiKeys.length === 0 ? (
+                        <div className="text-center py-12">
+                            <Key className="w-12 h-12 text-muted-foreground mx-auto mb-4" />
+                            <p className="text-muted-foreground mb-4">{copy("No API keys found")}</p>
+                            <Button onClick={() => setIsCreateDialogOpen(true)}>
+                                {copy("Create Your First API Key")}
+                            </Button>
+                        </div>
+                    ) : (
+                        <div className="space-y-4">
+                            {apiKeys.map((key) => (
+                                <div
+                                    key={key.id}
+                                    className={`flex items-center justify-between p-4 border rounded-lg ${key.archived_at ? 'bg-muted opacity-60' : 'bg-card'
+                                        }`}
+                                >
+                                    <div className="flex-1">
+                                        <div className="flex items-center gap-2 mb-1">
+                                            <span className="font-medium">{key.name}</span>
+                                            {key.archived_at ? (
+                                                <Badge variant="secondary">{copy("Archived")}</Badge>
+                                            ) : key.is_active ? (
+                                                <Badge variant="default">{copy("Active")}</Badge>
+                                            ) : (
+                                                <Badge variant="destructive">{copy("Inactive")}</Badge>
+                                            )}
+                                        </div>
+                                        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                                            <span className="font-mono bg-muted px-2 py-1 rounded">{key.key_prefix}...</span>
+                                            <span className="text-xs text-muted-foreground/70">
+                                                {copy("(Full key hidden for security)")}
+                                            </span>
+                                        </div>
+                                        <div className="mt-2 text-xs text-muted-foreground">
+                                            {copy("Created: ")}{formatDate(key.created_at)}{copy(" • Last used: ")}{formatDate(key.last_used_at ?? null)}
+                                        </div>
+                                    </div>
+                                    <div className="flex gap-2">
+                                        {key.archived_at ? (
+                                            <Button
+                                                variant="outline"
+                                                size="sm"
+                                                onClick={() => handleReactivateKey(key.id)}
+                                            >
+                                                <RefreshCw className="w-4 h-4 mr-1" />
+                                                {copy("Reactivate")}
+                                            </Button>
+                                        ) : (
+                                            <Button
+                                                variant="ghost"
+                                                size="sm"
+                                                onClick={() => handleArchiveKey(key.id)}
+                                                className="text-destructive hover:text-destructive/90"
+                                            >
+                                                <Trash2 className="w-4 h-4" />
+                                            </Button>
+                                        )}
+                                    </div>
+                                </div>
+                            ))}
                         </div>
                     )}
+                </PageSection>
 
-                    <Card className="mb-6">
-                        <CardHeader>
-                            <div className="flex justify-between items-center">
-                                <div>
-                                    <CardTitle>{copy("API Keys")}</CardTitle>
-                                    <CardDescription>{copy("Create and manage API keys for your organization")}</CardDescription>
+                {/* Dograh Service Keys Section */}
+                {canManageServiceKeys && <PageSection title={copy("Dograh Service Keys")}
+                    description={copy("Manage service keys for accessing Dograh AI services (LLM, TTS, STT)")}
+                    actions={<>
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => setShowServiceArchived(!showServiceArchived)}
+                        >
+                            {showServiceArchived ? <Eye className="w-4 h-4 mr-2" /> : <EyeOff className="w-4 h-4 mr-2" />}
+                            {showServiceArchived ? copy("Hide") : copy("Show")}{copy(" Archived")}
+                        </Button>
+                        <Button
+                            onClick={() => handleCreateServiceDialogOpenChange(true)}
+                            size="sm"
+                        >
+                            <Plus className="w-4 h-4 mr-2" />
+                            {copy("Create Service Key")}
+                        </Button>
+                    </>}>
+                    {isServiceKeysLoading ? (
+                        <div className="space-y-4">
+                            {[1, 2].map((i) => (
+                                <div key={i} className="flex items-center justify-between p-4 border rounded-lg">
+                                    <div className="space-y-2">
+                                        <Skeleton className="h-4 w-32" />
+                                        <Skeleton className="h-3 w-24" />
+                                    </div>
+                                    <Skeleton className="h-8 w-20" />
                                 </div>
-                                <div className="flex gap-2">
-                                    <Button
-                                        variant="outline"
-                                        size="sm"
-                                        onClick={() => setShowArchived(!showArchived)}
-                                    >
-                                        {showArchived ? <Eye className="w-4 h-4 mr-2" /> : <EyeOff className="w-4 h-4 mr-2" />}
-                                        {showArchived ? copy("Hide") : copy("Show")}{copy(" Archived")}</Button>
-                                    <Button
-                                        onClick={() => setIsCreateDialogOpen(true)}
-                                        size="sm"
-                                    >
-                                        <Plus className="w-4 h-4 mr-2" />{copy("Create New Key")}</Button>
-                                </div>
-                            </div>
-                        </CardHeader>
-                        <CardContent>
-                            {isLoading ? (
-                                <div className="space-y-4">
-                                    {[1, 2, 3].map((i) => (
-                                        <div key={i} className="flex items-center justify-between p-4 border rounded-lg">
-                                            <div className="space-y-2">
-                                                <Skeleton className="h-4 w-32" />
-                                                <Skeleton className="h-3 w-24" />
-                                            </div>
-                                            <Skeleton className="h-8 w-20" />
+                            ))}
+                        </div>
+                    ) : serviceKeys.length === 0 ? (
+                        <div className="text-center py-12">
+                            <Key className="w-12 h-12 text-muted-foreground mx-auto mb-4" />
+                            <p className="text-muted-foreground mb-4">{copy("No service keys found")}</p>
+                            <Button onClick={() => handleCreateServiceDialogOpenChange(true)}>
+                                {copy("Create Your First Service Key")}
+                            </Button>
+                        </div>
+                    ) : (
+                        <div className="space-y-4">
+                            {serviceKeys.map((key) => (
+                                <div
+                                    key={key.id}
+                                    className={`flex items-center justify-between p-4 border rounded-lg ${key.archived_at ? 'bg-muted opacity-60' : 'bg-card'
+                                        }`}
+                                >
+                                    <div className="flex-1">
+                                        <div className="flex items-center gap-2 mb-1">
+                                            <span className="font-medium">{key.name}</span>
+                                            {key.archived_at ? (
+                                                <Badge variant="secondary">{copy("Archived")}</Badge>
+                                            ) : key.is_active ? (
+                                                <Badge variant="default">{copy("Active")}</Badge>
+                                            ) : (
+                                                <Badge variant="destructive">{copy("Inactive")}</Badge>
+                                            )}
+                                            {key.expires_at && new Date(key.expires_at) > new Date() && (
+                                                <Badge variant="outline">
+                                                    {copy("Expires: ")}{formatDate(key.expires_at)}
+                                                </Badge>
+                                            )}
                                         </div>
-                                    ))}
-                                </div>
-                            ) : apiKeys.length === 0 ? (
-                                <div className="text-center py-12">
-                                    <Key className="w-12 h-12 text-muted-foreground mx-auto mb-4" />
-                                    <p className="text-muted-foreground mb-4">{copy("No API keys found")}</p>
-                                    <Button onClick={() => setIsCreateDialogOpen(true)}>{copy("Create Your First API Key")}</Button>
-                                </div>
-                            ) : (
-                                <div className="space-y-4">
-                                    {apiKeys.map((key) => (
-                                        <div
-                                            key={key.id}
-                                            className={`flex items-center justify-between p-4 border rounded-lg ${
-                                                key.archived_at ? 'bg-muted opacity-60' : 'bg-card'
-                                            }`}
-                                        >
-                                            <div className="flex-1">
-                                                <div className="flex items-center gap-2 mb-1">
-                                                    <span className="font-medium">{key.name}</span>
-                                                    {key.archived_at ? (
-                                                        <Badge variant="secondary">{copy("Archived")}</Badge>
-                                                    ) : key.is_active ? (
-                                                        <Badge variant="default">{copy("Active")}</Badge>
-                                                    ) : (
-                                                        <Badge variant="destructive">{copy("Inactive")}</Badge>
-                                                    )}
-                                                </div>
-                                                <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                                                    <span className="font-mono bg-muted px-2 py-1 rounded">{key.key_prefix}...</span>
-                                                    <span className="text-xs text-muted-foreground/70">{copy("(Full key hidden for security)")}</span>
-                                                </div>
-                                                <div className="mt-2 text-xs text-muted-foreground">{copy("Created: ")}{formatDate(key.created_at)}{copy(" • Last used: ")}{formatDate(key.last_used_at ?? null)}
-                                                </div>
-                                            </div>
-                                            <div className="flex gap-2">
-                                                {key.archived_at ? (
-                                                    <Button
-                                                        variant="outline"
-                                                        size="sm"
-                                                        onClick={() => handleReactivateKey(key.id)}
-                                                    >
-                                                        <RefreshCw className="w-4 h-4 mr-1" />{copy("Reactivate")}</Button>
-                                                ) : (
-                                                    <Button
-                                                        variant="ghost"
-                                                        size="sm"
-                                                        onClick={() => handleArchiveKey(key.id)}
-                                                        className="text-destructive hover:text-destructive/90"
-                                                    >
-                                                        <Trash2 className="w-4 h-4" />
-                                                    </Button>
-                                                )}
-                                            </div>
+                                        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+                                            <span className="font-mono bg-muted px-2 py-1 rounded">{key.key_prefix}...</span>
+                                            <span className="text-xs text-muted-foreground/70">
+                                                {copy("(Full key hidden for security)")}
+                                            </span>
                                         </div>
-                                    ))}
+                                        <div className="mt-2 text-xs text-muted-foreground">
+                                            {copy("Created: ")}{formatDate(key.created_at)}{copy(" • Last used: ")}{formatDate(key.last_used_at ?? null)}
+                                        </div>
+                                    </div>
+                                    <div className="flex gap-2">
+                                        {!key.archived_at && (
+                                            <Button
+                                                variant="ghost"
+                                                size="sm"
+                                                onClick={() => handleArchiveServiceKey(String(key.id))}
+                                                className="text-destructive hover:text-destructive/90"
+                                            >
+                                                <Trash2 className="w-4 h-4" />
+                                            </Button>
+                                        )}
+                                    </div>
                                 </div>
-                            )}
-                        </CardContent>
-                    </Card>
+                            ))}
+                        </div>
+                    )}
+                </PageSection>}
 
-                    {/* Dograh Service Keys Section */}
-                    {vendorServicesEnabled && <Card className="mb-6">
-                        <CardHeader>
-                            <div className="flex justify-between items-center">
-                                <div>
-                                    <CardTitle>{copy("Dograh Service Keys")}</CardTitle>
-                                    <CardDescription>{copy("Manage service keys for accessing Dograh AI services (LLM, TTS, STT)")}</CardDescription>
-                                </div>
-                                <div className="flex gap-2">
-                                    {showServiceKeyArchiveControls && (
-                                        <Button
-                                            variant="outline"
-                                            size="sm"
-                                            onClick={() => setShowServiceArchived(!showServiceArchived)}
-                                        >
-                                            {showServiceArchived ? <Eye className="w-4 h-4 mr-2" /> : <EyeOff className="w-4 h-4 mr-2" />}
-                                            {showServiceArchived ? copy("Hide") : copy("Show")}{copy(" Archived")}</Button>
-                                    )}
-                                    {canCreateServiceKey ? (
-                                        <Button
-                                            onClick={() => setIsCreateServiceDialogOpen(true)}
-                                            size="sm"
-                                        >
-                                            <Plus className="w-4 h-4 mr-2" />{copy("Create Service Key")}</Button>
-                                    ) : (
-                                        <span className="text">{copy("To generate additional service keys, ")}<a href="https://app.dograh.com" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">{copy("Sign up on app.dograh.com")}</a>
-                                        </span>
-                                    )}
-                                </div>
-                            </div>
-                        </CardHeader>
-                        <CardContent>
-                            {isServiceKeysLoading ? (
-                                <div className="space-y-4">
-                                    {[1, 2].map((i) => (
-                                        <div key={i} className="flex items-center justify-between p-4 border rounded-lg">
-                                            <div className="space-y-2">
-                                                <Skeleton className="h-4 w-32" />
-                                                <Skeleton className="h-3 w-24" />
-                                            </div>
-                                            <Skeleton className="h-8 w-20" />
-                                        </div>
-                                    ))}
-                                </div>
-                            ) : serviceKeys.length === 0 ? (
-                                <div className="text-center py-12">
-                                    <Key className="w-12 h-12 text-muted-foreground mx-auto mb-4" />
-                                    <p className="text-muted-foreground mb-4">{copy("No service keys found")}</p>
-                                    {canCreateServiceKey && (
-                                        <Button onClick={() => setIsCreateServiceDialogOpen(true)}>{copy("Create Your First Service Key")}</Button>
-                                    )}
-                                </div>
-                            ) : (
-                                <div className="space-y-4">
-                                    {serviceKeys.map((key) => (
-                                        <div
-                                            key={key.id}
-                                            className={`flex items-center justify-between p-4 border rounded-lg ${
-                                                key.archived_at ? 'bg-muted opacity-60' : 'bg-card'
-                                            }`}
-                                        >
-                                            <div className="flex-1">
-                                                <div className="flex items-center gap-2 mb-1">
-                                                    <span className="font-medium">{key.name}</span>
-                                                    {key.archived_at ? (
-                                                        <Badge variant="secondary">{copy("Archived")}</Badge>
-                                                    ) : key.is_active ? (
-                                                        <Badge variant="default">{copy("Active")}</Badge>
-                                                    ) : (
-                                                        <Badge variant="destructive">{copy("Inactive")}</Badge>
-                                                    )}
-                                                    {key.expires_at && new Date(key.expires_at) > new Date() && (
-                                                        <Badge variant="outline">{copy("Expires: ")}{formatDate(key.expires_at)}
-                                                        </Badge>
-                                                    )}
-                                                </div>
-                                                <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                                                    <span className="font-mono bg-muted px-2 py-1 rounded">{key.key_prefix}...</span>
-                                                    <span className="text-xs text-muted-foreground/70">{copy("(Full key hidden for security)")}</span>
-                                                </div>
-                                                <div className="mt-2 text-xs text-muted-foreground">{copy("Created: ")}{formatDate(key.created_at)}{copy(" • Last used: ")}{formatDate(key.last_used_at ?? null)}
-                                                </div>
-                                            </div>
-                                            <div className="flex gap-2">
-                                                {!key.archived_at && showServiceKeyArchiveControls && (
-                                                    <Button
-                                                        variant="ghost"
-                                                        size="sm"
-                                                        onClick={() => handleArchiveServiceKey(String(key.id))}
-                                                        className="text-destructive hover:text-destructive/90"
-                                                    >
-                                                        <Trash2 className="w-4 h-4" />
-                                                    </Button>
-                                                )}
-                                            </div>
-                                        </div>
-                                    ))}
-                                </div>
-                            )}
-                        </CardContent>
-                    </Card>}
-
-                    <div className="p-4 bg-yellow-500/10 border border-yellow-500/20 rounded-lg">
-                        <p className="text-sm text-yellow-600 dark:text-yellow-500">
-                            <strong>{copy("Important:")}</strong>{copy(" Keep your API keys secure. Never share them publicly or commit them to version control. API keys provide full access to your organization's resources.")}</p>
-                    </div>
+                <div className="p-4 bg-yellow-500/10 border border-yellow-500/20 rounded-lg">
+                    <p className="text-sm text-yellow-600 dark:text-yellow-500">
+                        <strong>{copy("Important:")}</strong>{copy(" Keep your API keys secure. Never share them publicly or commit them to version control. API keys provide full access to your organization's resources.")}
+                    </p>
                 </div>
-            </div>
+            </PageLayout>
 
             {/* Create API Key Dialog */}
             <Dialog open={isCreateDialogOpen} onOpenChange={setIsCreateDialogOpen}>
@@ -607,7 +603,7 @@ export default function APIKeysPage() {
             </Dialog>
 
             {/* Create Service Key Dialog */}
-            <Dialog open={isCreateServiceDialogOpen} onOpenChange={setIsCreateServiceDialogOpen}>
+            <Dialog open={canManageServiceKeys && isCreateServiceDialogOpen} onOpenChange={handleCreateServiceDialogOpenChange}>
                 <DialogContent>
                     <DialogHeader>
                         <DialogTitle>{copy("Create New Service Key")}</DialogTitle>
@@ -624,15 +620,24 @@ export default function APIKeysPage() {
                             />
                         </div>
                     </div>
+                    {createServiceKeyError && (
+                        <div role="alert" className="p-4 bg-destructive/10 border border-destructive/20 rounded-lg text-destructive">
+                            {createServiceKeyError}
+                        </div>
+                    )}
                     <DialogFooter>
-                        <Button variant="outline" onClick={() => setIsCreateServiceDialogOpen(false)}>{copy("Cancel")}</Button>
-                        <Button onClick={handleCreateServiceKey}>{copy("Create Service Key")}</Button>
+                        <Button variant="outline" onClick={() => handleCreateServiceDialogOpenChange(false)}>
+                            {copy("Cancel")}
+                        </Button>
+                        <Button onClick={handleCreateServiceKey}>
+                            {copy("Create Service Key")}
+                        </Button>
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
 
             {/* Show Created Service Key Dialog */}
-            <Dialog open={showCreatedServiceKeyDialog} onOpenChange={setShowCreatedServiceKeyDialog}>
+            <Dialog open={canManageServiceKeys && showCreatedServiceKeyDialog} onOpenChange={setShowCreatedServiceKeyDialog}>
                 <DialogContent>
                     <DialogHeader>
                         <DialogTitle>{copy("Service Key Created Successfully")}</DialogTitle>
@@ -675,6 +680,6 @@ export default function APIKeysPage() {
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
-        </div>
+        </>
     );
 }

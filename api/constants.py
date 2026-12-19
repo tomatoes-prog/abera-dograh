@@ -1,5 +1,5 @@
-import os
 import hashlib
+import os
 from pathlib import Path
 
 from api.enums import Environment
@@ -57,12 +57,37 @@ SERVER_IP = os.getenv("SERVER_IP", "")
 BACKEND_API_ENDPOINT = (
     os.getenv("BACKEND_API_ENDPOINT") or PUBLIC_BASE_URL or "http://localhost:8000"
 )
+# Where to read a Cloudflare quick tunnel's public URL when BACKEND_API_ENDPOINT
+# is not publicly reachable. The default is the compose service; an API running
+# on the host points this at a local metrics port, or sets it empty to skip the
+# lookup when no tunnel runs.
+CLOUDFLARED_METRICS_URL = os.getenv(
+    "CLOUDFLARED_METRICS_URL", "http://cloudflared:2000/metrics"
+)
 UI_APP_URL = os.getenv("UI_APP_URL", "http://localhost:3010")
 
 DATABASE_URL = os.environ["DATABASE_URL"]
 REDIS_URL = os.environ["REDIS_URL"]
 
+
+def is_prompt_cache_disabled() -> bool:
+    """Global kill switch, checked before cache creation or attachment."""
+    return os.getenv("DOGRAH_PROMPT_CACHE_DISABLED", "").lower() in {"1", "true"}
+
+
 DEPLOYMENT_MODE = os.getenv("DEPLOYMENT_MODE", "oss")
+ABERA_SUBSCRIPTION_ID = os.getenv("ABERA_SUBSCRIPTION_ID", "")
+ABERA_BILLING_API_URL = os.getenv("ABERA_BILLING_API_URL", "")
+ABERA_BILLING_REGION = os.getenv("ABERA_BILLING_REGION", "us-east-2")
+ABERA_DB_POOL_SIZE = int(os.getenv("ABERA_DB_POOL_SIZE", "2"))
+if DEPLOYMENT_MODE == "abera" and not 1 <= ABERA_DB_POOL_SIZE <= 2:
+    raise ValueError(
+        "ABERA_DB_POOL_SIZE must be 1 or 2 for the ten-connection tenant budget"
+    )
+# Give every hosted organization a Plivo subaccount at signup. Off until this
+# deployment's MPS core holds a Plivo main account; turning it on also reaches
+# existing organizations, on their next authenticated request.
+MANAGED_PLIVO_ENABLED = os.getenv("MANAGED_PLIVO_ENABLED", "false").lower() == "true"
 CORS_ALLOWED_ORIGINS = [
     o.strip() for o in os.getenv("CORS_ALLOWED_ORIGINS", "").split(",") if o.strip()
 ]
@@ -81,14 +106,20 @@ ENABLE_DOGRAH_MPS = (
     and os.getenv("ENABLE_DOGRAH_MPS", "false").lower() == "true"
 )
 MPS_API_URL = os.getenv("MPS_API_URL", "https://services.dograh.com")
+DOGRAH_DEPLOYMENT_ID = os.getenv(
+    "DOGRAH_DEPLOYMENT_ID", "oss" if DEPLOYMENT_MODE == "oss" else "us"
+)
 DOGRAH_DEVOPS_SECRET = os.getenv("DOGRAH_DEVOPS_SECRET") or None
+METRICS_SCRAPE_TOKEN = os.getenv("METRICS_SCRAPE_TOKEN")
 ENABLE_PROMETHEUS_METRICS = (
     os.getenv("ENABLE_PROMETHEUS_METRICS", "false").lower() == "true"
 )
 
 # Storage Configuration
 ENABLE_AWS_S3 = True
-ENABLE_CLOUDFLARE_TUNNEL = os.getenv("ENABLE_CLOUDFLARE_TUNNEL", "false").lower() == "true"
+ENABLE_CLOUDFLARE_TUNNEL = (
+    os.getenv("ENABLE_CLOUDFLARE_TUNNEL", "false").lower() == "true"
+)
 ABERA_STORAGE_LIMIT_BYTES = int(os.getenv("ABERA_STORAGE_LIMIT_BYTES", "0"))
 
 # AWS S3 Configuration
@@ -274,8 +305,35 @@ OSS_JWT_SECRET = os.getenv("OSS_JWT_SECRET", "")
 # Domain separation keeps media signing distinct from JWT signing.
 TELEPHONY_WS_TOKEN_SECRET = TELEPHONY_WS_TOKEN_SECRET or (
     hashlib.sha256(("telephony-media-v1:" + OSS_JWT_SECRET).encode()).hexdigest()
-    if OSS_JWT_SECRET else None
+    if OSS_JWT_SECRET
+    else None
 )
 OSS_JWT_EXPIRY_HOURS = int(os.getenv("OSS_JWT_EXPIRY_HOURS", "720"))  # 30 days
 
 TUNER_BASE_URL = os.getenv("TUNER_BASE_URL", "https://api.usetuner.ai")
+
+# Agent builder (services/workflow/builder_runtime).
+# A conversation attached to an agent ends after this much idle time; the next
+# visit starts a new one and the old one stays readable in History.
+# Floored: zero or less would end every conversation the moment it is opened.
+BUILDER_CONVERSATION_IDLE_HOURS = max(
+    0.25, float(os.getenv("BUILDER_CONVERSATION_IDLE_HOURS", "4"))
+)
+# Checkpoints of closed conversations are deleted after this many days. The
+# display transcript is kept until the user deletes the conversation.
+# Floored: zero or less would delete the checkpoints of a conversation that
+# closed a moment ago.
+BUILDER_CHECKPOINT_RETENTION_DAYS = max(
+    1, int(os.getenv("BUILDER_CHECKPOINT_RETENTION_DAYS", "30"))
+)
+# Mark the stable prompt prefix for provider-side caching. Verified through
+# the model service on 4 Dec 2026: a repeated call read 9,405 of 9,409 prompt
+# tokens from cache. Set to false if a provider route ever rejects the marker.
+# DOGRAH_PROMPT_CACHE_DISABLED, the global switch, turns this off as well.
+BUILDER_PROMPT_CACHE_ENABLED = (
+    os.getenv("BUILDER_PROMPT_CACHE_ENABLED", "true").lower() == "true"
+)
+
+# Disposition and tag for a call that connected and ended without the agent
+# ever joining it (the media stream never started).
+AGENT_NOT_STARTED_DISPOSITION = "agent_not_started"

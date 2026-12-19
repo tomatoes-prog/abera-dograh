@@ -56,7 +56,7 @@ echo "Setting up pipecat as a git submodule..."
 
 if [ "$DEV_MODE" -eq 0 ]; then
     echo "Initializing git submodules..."
-    git submodule update --init --recursive
+    git submodule update --init --recursive -- pipecat
 fi
 
 # Use uv (https://github.com/astral-sh/uv) for ~5-10x faster installs.
@@ -80,7 +80,7 @@ fi
 
 # Install voice providers; aiortc comes from API requirements without OpenCV.
 echo "Installing pipecat dependencies..."
-pipecat_install_args=(-e './pipecat[cartesia,deepgram,openai,elevenlabs,groq,google,azure,sarvam,soundfile,silero,speechmatics,openrouter,camb,mcp,inworld,smallest,aws-nova-sonic]')
+pipecat_install_args=(-e './pipecat[cartesia,deepgram,openai,elevenlabs,groq,google,azure,sarvam,soundfile,silero,webrtc,speechmatics,openrouter,camb,mcp,inworld,smallest,aws-nova-sonic]')
 
 if [ "$DEV_MODE" -eq 1 ]; then
     # Resolve dev tools with runtime dependencies so grpcio-tools cannot

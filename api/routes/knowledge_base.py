@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from loguru import logger
 
 from api.db import db_client
+from api.db.knowledge_base_storage_client import DocumentUploadExpired
 from api.db.models import KnowledgeBaseDocumentModel
 from api.enums import PostHogEvent
 from api.schemas.knowledge_base import (
@@ -22,7 +23,12 @@ from api.schemas.knowledge_base import (
     ProcessDocumentRequestSchema,
 )
 from api.sdk_expose import sdk_expose
-from api.services.auth.depends import get_user
+from api.services.authz.context import require
+from api.services.authz.permissions import Perm
+from api.services.knowledge_base.processing import (
+    MAX_FILE_SIZE_BYTES,
+    SUPPORTED_EXTENSIONS,
+)
 from api.services.knowledge_base_content import (
     DocumentContentConflictError,
     DocumentContentTooLargeError,
@@ -31,21 +37,25 @@ from api.services.knowledge_base_content import (
     read_document_content,
     update_document_content,
 )
-from api.services.posthog_client import capture_event
-from api.services.storage import storage_fs
-from api.services.knowledge_base.processing import MAX_FILE_SIZE_BYTES, SUPPORTED_EXTENSIONS
 from api.services.model_services.policy import MPSDisabledError
+from api.services.posthog_tenant import capture_tenant_event
+from api.services.storage import storage_fs
 
 router = APIRouter(prefix="/knowledge-base", tags=["knowledge-base"])
 
 
 def _validate_filename(filename: str) -> None:
     if (
-        not filename or len(filename) > 500 or "/" in filename or "\\" in filename
+        not filename
+        or len(filename) > 500
+        or "/" in filename
+        or "\\" in filename
         or any(ord(character) < 32 for character in filename)
         or Path(filename).suffix.lower() not in SUPPORTED_EXTENSIONS
     ):
-        raise HTTPException(422, "Usa un nombre de archivo PDF, Word, TXT, Markdown o JSON sin rutas.")
+        raise HTTPException(
+            422, "Usa un nombre de archivo PDF, Word, TXT, Markdown o JSON sin rutas."
+        )
 
 
 def _has_live_content(document: KnowledgeBaseDocumentModel) -> bool:
@@ -90,7 +100,7 @@ def _to_document_response(
 )
 async def get_upload_url(
     request: DocumentUploadRequestSchema,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
     """Generate a presigned PUT URL for uploading a document.
 
@@ -122,11 +132,17 @@ async def get_upload_url(
             from api.services.abera.storage_upload import create_upload_url
 
             if request.file_size_bytes is None:
-                raise HTTPException(422, "Indica el tamaño del archivo para autorizar la carga.")
-            upload_url = await create_upload_url(s3_key, request.file_size_bytes, request.mime_type)
+                raise HTTPException(
+                    422, "Indica el tamaño del archivo para autorizar la carga."
+                )
+            upload_url = await create_upload_url(
+                s3_key, request.file_size_bytes, request.mime_type
+            )
         else:
             upload_url = await storage_fs.aget_presigned_put_url(
-                file_path=s3_key, expiration=1800, content_type=request.mime_type,
+                file_path=s3_key,
+                expiration=1800,
+                content_type=request.mime_type,
                 max_size=MAX_FILE_SIZE_BYTES,
             )
 
@@ -134,6 +150,10 @@ async def get_upload_url(
             raise HTTPException(
                 status_code=500, detail="Failed to generate presigned upload URL"
             )
+
+        await db_client.register_document_upload(
+            user.selected_organization_id, document_uuid, s3_key
+        )
 
         logger.info(
             f"Generated upload URL for document {document_uuid}, "
@@ -146,6 +166,8 @@ async def get_upload_url(
             s3_key=s3_key,
         )
 
+    except DocumentUploadExpired as exc:
+        raise HTTPException(410, str(exc)) from None
     except HTTPException:
         raise
     except Exception as exc:
@@ -162,7 +184,7 @@ async def get_upload_url(
 )
 async def process_document(
     request: ProcessDocumentRequestSchema,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
     """Trigger asynchronous processing of an uploaded document.
 
@@ -185,10 +207,15 @@ async def process_document(
     try:
         document_uuid = str(uuid.UUID(request.document_uuid))
     except ValueError:
-        raise HTTPException(422, "El identificador del documento no es válido.") from None
+        raise HTTPException(
+            422, "El identificador del documento no es válido."
+        ) from None
     filename = request.s3_key.split("/")[-1]
     _validate_filename(filename)
-    if request.s3_key != f"knowledge_base/{user.selected_organization_id}/{document_uuid}/{filename}":
+    if (
+        request.s3_key
+        != f"knowledge_base/{user.selected_organization_id}/{document_uuid}/{filename}"
+    ):
         raise HTTPException(403, "El archivo no pertenece a esta organización.")
     try:
         # Extract filename from s3_key
@@ -221,14 +248,13 @@ async def process_document(
             f"with OpenAI embeddings, org {user.selected_organization_id}"
         )
 
-        capture_event(
+        await capture_tenant_event(
             distinct_id=str(user.provider_id),
             event=PostHogEvent.KNOWLEDGE_BASE_CREATED,
+            organization_id=user.selected_organization_id,
             properties={
-                "document_id": document.id,
                 "document_uuid": str(request.document_uuid),
                 "retrieval_mode": request.retrieval_mode,
-                "organization_id": user.selected_organization_id,
             },
         )
 
@@ -253,6 +279,8 @@ async def process_document(
             is_active=True,
         )
 
+    except DocumentUploadExpired as exc:
+        raise HTTPException(410, str(exc)) from None
     except HTTPException:
         raise
     except Exception as exc:
@@ -278,7 +306,7 @@ async def list_documents(
     ] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 100,
     offset: Annotated[int, Query(ge=0)] = 0,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_READ)),
 ):
     """List all documents for the user's organization.
 
@@ -315,7 +343,7 @@ async def list_documents(
 )
 async def get_document(
     document_uuid: str,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_READ)),
 ):
     """Get details of a specific document.
 
@@ -348,7 +376,7 @@ async def get_document(
 )
 async def get_document_content(
     document_uuid: str,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_READ)),
 ):
     """Return the raw text of a .txt or .md document for editing.
 
@@ -390,7 +418,7 @@ async def get_document_content(
 async def save_document_content(
     document_uuid: str,
     request: DocumentContentUpdateRequestSchema,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
     """Replace the text of a .txt or .md document and re-process it.
 
@@ -431,15 +459,14 @@ async def save_document_content(
         f"org {user.selected_organization_id}"
     )
 
-    capture_event(
+    await capture_tenant_event(
         distinct_id=str(user.provider_id),
         event=PostHogEvent.KNOWLEDGE_BASE_UPDATED,
+        organization_id=user.selected_organization_id,
         properties={
-            "document_id": updated.id,
             "document_uuid": updated.document_uuid,
             "retrieval_mode": updated.retrieval_mode,
             "reprocessing": updated.processing_status == "pending",
-            "organization_id": user.selected_organization_id,
         },
     )
 
@@ -452,9 +479,9 @@ async def save_document_content(
 )
 async def delete_document(
     document_uuid: str,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
-    """Soft delete a document and its chunks.
+    """Remove the document and persist verified storage cleanup for the worker.
 
     Access Control:
     * Users can only delete documents from their organization.
@@ -492,7 +519,7 @@ async def delete_document(
 )
 async def search_chunks(
     request: ChunkSearchRequestSchema,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_READ)),
 ):
     """Search for document chunks similar to the query.
 
@@ -538,7 +565,10 @@ async def search_chunks(
             )
 
         if not embeddings_api_key:
-            raise HTTPException(422, "Configura una API key de embeddings en Modelos para buscar por fragmentos.")
+            raise HTTPException(
+                422,
+                "Configura una API key de embeddings en Modelos para buscar por fragmentos.",
+            )
 
         # Manual search runs outside any workflow run, so resolve the MPS
         # correlation id here.

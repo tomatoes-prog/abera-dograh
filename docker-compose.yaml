@@ -14,7 +14,10 @@
 
 services:
   postgres:
-    image: pgvector/pgvector:pg17
+    # Pinned, Debian release included: a data volume must keep running on the OS
+    # it was created under. Read "Postgres collation version mismatch" in
+    # https://docs.dograh.com/deployment/update before changing it.
+    image: pgvector/pgvector:1.0.0-pg17-bookworm
     environment:
       POSTGRES_USER: postgres
       # Sourced from .env. Defaults to "postgres"
@@ -53,6 +56,29 @@ services:
       interval: 3s
       timeout: 10s
       retries: 10
+    networks:
+      - app-network
+
+  minio:
+    # Built from the community MinIO fork by github.com/dograh-hq/minio; upstream
+    # MinIO no longer publishes images.
+    image: ${REGISTRY:-dograhai}/minio:2026.09.22
+    container_name: minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: "${MINIO_ROOT_USER:-minioadmin}"
+      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD:-minioadmin}"
+      MINIO_API_CORS_ALLOW_ORIGIN: "*"
+    ports:
+      - "127.0.0.1:9000:9000" # Bind to localhost explicitly
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     networks:
       - app-network
 
@@ -187,6 +213,7 @@ services:
 
       # Scrape /api/v1/metrics on each worker's own port. See deploy/observability.
       ENABLE_PROMETHEUS_METRICS: "${ENABLE_PROMETHEUS_METRICS:-false}"
+      METRICS_SCRAPE_TOKEN: "${METRICS_SCRAPE_TOKEN:-}"
       DOGRAH_DEVOPS_SECRET: "${DOGRAH_DEVOPS_SECRET:-}"
 
       # Trust X-Forwarded-* headers from any peer so uvicorn honors nginx's

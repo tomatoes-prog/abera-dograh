@@ -35,7 +35,10 @@ from api.errors.abera import AgentLimitExceeded
 from api.errors.mps import MPS_UNAVAILABLE_PUBLIC_MESSAGE, MPSUnavailableError
 from api.mcp_server import mcp
 from api.routes.main import router as main_router
+from api.services.entitlements import ERROR_CODE_HEADER
 from api.services.model_services.policy import MPSDisabledError
+from api.services.pipecat.prompt_cache import close_prompt_cache
+from api.services.pipecat.recording_audio_cache import handle_recording_cache_sync
 from api.services.pipecat.tracing_config import (
     handle_langfuse_sync,
     load_all_org_langfuse_credentials,
@@ -74,10 +77,18 @@ async def lifespan(app: FastAPI):
         sync_manager.register(
             WorkerSyncEventType.LANGFUSE_CREDENTIALS, handle_langfuse_sync
         )
+        sync_manager.register(
+            WorkerSyncEventType.RECORDINGS, handle_recording_cache_sync
+        )
         await sync_manager.start()
         set_worker_sync_manager(sync_manager)
 
-        from api.services.observability import loop_exceptions, loop_lag, metrics
+        from api.services.observability import (
+            loop_exceptions,
+            loop_lag,
+            metrics,
+            mps_voice,
+        )
         from api.services.observability.call_events import (
             delivery as call_event_delivery,
         )
@@ -86,7 +97,15 @@ async def lifespan(app: FastAPI):
 
         # Event-loop lag gauge — per-pod saturation signal read off
         # /health/active-calls during autoscaling load tests.
+        mps_voice.start()
         metrics.start()
+        runtime = metrics.get_runtime()
+        if runtime is not None:
+            from api.db import db_client
+
+            database_metrics = db_client.instrument_database(
+                runtime.provider.get_meter("dograh.database")
+            )
         loop_lag.start()
         # Routes exceptions that escape tasks and timer callbacks; demotes one
         # known aioice teardown race and leaves everything else at ERROR.
@@ -103,13 +122,19 @@ async def lifespan(app: FastAPI):
 
             await finish_streaming_text_chat_turns()
             await call_event_delivery.shutdown()
+            await mps_voice.shutdown()
             try:
                 await sync_manager.stop()
             finally:
                 try:
-                    await close_speech_cache()
+                    try:
+                        await close_speech_cache()
+                    finally:
+                        await close_prompt_cache()
                 finally:
                     await loop_lag.stop()
+                    if runtime is not None:
+                        database_metrics.close()
                     metrics.stop()
 
 
@@ -120,10 +145,30 @@ app = FastAPI(
     openapi_url=f"{API_PREFIX}/openapi.json",
     lifespan=lifespan,
     servers=[
-        {"url": "https://app.dograh.com", "description": "Production"},
+        {"url": "https://api.dograh.com", "description": "Production"},
         {"url": "http://localhost:8000", "description": "Local development"},
     ],
 )
+
+
+@app.middleware("http")
+async def managed_startup_writes(request: Request, call_next):
+    if DEPLOYMENT_MODE == "abera" and request.method not in {"GET", "HEAD", "OPTIONS"}:
+        try:
+            redis = await get_arq_redis()
+            paused = bool(await redis.get("abera:updating"))
+        except Exception:
+            paused = True
+        if paused:
+            return JSONResponse(
+                status_code=503,
+                headers={"Retry-After": "5"},
+                content={
+                    "code": "SERVICE_MAINTENANCE",
+                    "detail": "Tu servicio está en mantenimiento. Intenta de nuevo en unos momentos.",
+                },
+            )
+    return await call_next(request)
 
 
 from api.services.filesystem.quota import StorageQuotaExceeded, StorageQuotaUnavailable
@@ -199,7 +244,9 @@ app.add_middleware(
     allow_credentials=cors_allow_credentials,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Workflow-Run-Id"],
+    # The error code lets the UI tell a role or licence refusal from other 403s
+    # when it is served from a different origin than the API.
+    expose_headers=["X-Workflow-Run-Id", ERROR_CODE_HEADER],
 )
 
 

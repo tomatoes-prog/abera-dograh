@@ -1,14 +1,19 @@
 {
   "name": "ui",
-  "version": "1.47.0",
+  "version": "1.55.0",
   "private": true,
+  "packageManager": "npm@10.9.9",
+  "engines": {
+    "node": "22.23.x",
+    "npm": "10.9.x"
+  },
   "scripts": {
     "dev": "cross-env NODE_OPTIONS=--enable-source-maps node scripts/dev-server.mjs",
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
     "fix-lint": "npx eslint --fix . --ignore-pattern '.next/*' --ignore-pattern 'node_modules/*' --ignore-pattern 'next-env.d.ts'",
-    "generate-client": "openapi-ts",
+    "generate-client": "python ../scripts/generate_ui_client.py",
     "test": "vitest run",
     "test:display-options": "node scripts/test-display-options.mts",
     "lint:lead-flow": "bash ../../user_onboarding/scripts/check_lead_flow.sh",
@@ -16,7 +21,6 @@
   },
   "dependencies": {
     "@calcom/embed-react": "^1.5.3",
-    "@dagrejs/dagre": "^1.1.4",
     "@floating-ui/react-dom": "^2.1.9",
     "@next/third-parties": "^16.3.1",
     "@radix-ui/react-alert-dialog": "^1.1.15",
@@ -40,6 +44,7 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "date-fns": "^4.1.0",
+    "geist": "1.4.2",
     "lucide-react": "^0.505.0",
     "next": "^15.5.27",
     "next-intl": "4.14.9",

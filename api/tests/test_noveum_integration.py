@@ -121,7 +121,7 @@ def _completion_context(logs=None, recording_url="https://dograh/rec.wav"):
     return types.SimpleNamespace(
         workflow_run_id=42,
         workflow_run=types.SimpleNamespace(
-            logs=logs or {}, recording_url=recording_url
+            logs=logs or {}, recording_url=recording_url, gathered_context={}
         ),
         workflow_definition={},
         definition_id=1,
@@ -216,9 +216,7 @@ def test_create_runtime_sessions_does_not_record_audio_by_default():
 
 
 def test_create_runtime_sessions_records_audio_only_when_enabled():
-    context = _runtime_context(
-        [_graph_node(_node_data(noveum_record_audio=True))]
-    )
+    context = _runtime_context([_graph_node(_node_data(noveum_record_audio=True))])
 
     with patch(
         "api.services.integrations.noveum.runtime.build_deferred_observer"
@@ -419,6 +417,7 @@ async def test_completion_happy_path_uploads_audio_and_sends_trace():
     context = _completion_context(
         logs={NOVEUM_PAYLOAD_LOG_KEY: _envelope(manifest=manifest)}
     )
+    context.workflow_run.gathered_context = {"call_disposition": "qualified"}
     nodes = [_noveum_node(api_key="nv-key")]
     client = MagicMock()
 
@@ -449,6 +448,7 @@ async def test_completion_happy_path_uploads_audio_and_sends_trace():
     sent_trace = client.send_trace_dict.call_args.args[0]
     assert sent_trace["trace_id"] == "trace-1"
     assert sent_trace["attributes"]["dograh.recording_url"] == "https://dograh/rec.wav"
+    assert sent_trace["attributes"]["dograh.call_disposition"] == "qualified"
     # Placeholder live-phase identity must be replaced with the node's values.
     assert sent_trace["attributes"]["noveum.project"] == "voice-agent"
     assert sent_trace["attributes"]["noveum.environment"] == "production"
@@ -735,3 +735,96 @@ async def test_sanitizer_handles_nan_and_nonstring_keys():
     import json as _json
 
     _json.dumps(envelope, allow_nan=False)  # strictly JSON-native now
+
+
+def test_noveum_client_does_not_wait_out_retry_after():
+    """A throttled send must finish in seconds, not sleep out Retry-After.
+
+    The SDK default honours any Retry-After; a 6h value once held a worker
+    thread for 6h per attempt.
+    """
+    pytest.importorskip("noveum_trace")
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from api.services.integrations.noveum.client import build_noveum_client
+
+    requests_seen = []
+
+    class Throttled(BaseHTTPRequestHandler):
+        def do_POST(self):
+            requests_seen.append(self.path)
+            self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            self.send_response(429)
+            self.send_header("Retry-After", "21600")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Throttled)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    client = build_noveum_client(api_key="test-key", project="test-project")
+    responses = []
+
+    def send():
+        responses.append(
+            client.transport.session.post(
+                f"http://127.0.0.1:{server.server_port}/api/v1/traces",
+                json={},
+                timeout=5,
+            )
+        )
+
+    # A daemon thread with a deadline: if Retry-After were honoured again, the
+    # send would sleep for hours, and the test must fail rather than wait.
+    sender = threading.Thread(target=send, daemon=True)
+    try:
+        sender.start()
+        sender.join(timeout=15)
+        assert not sender.is_alive(), "send waited out Retry-After"
+    finally:
+        server.shutdown()
+    client.shutdown()
+    [response] = responses
+    assert response.status_code == 429
+    assert len(requests_seen) == 3
+
+
+async def test_cancelled_completion_does_not_wait_for_a_slot_to_clean_up(
+    monkeypatch,
+):
+    """With every integration slot held by a stuck call, a cancelled export
+    must still finish its cleanup and end, not wait for a slot."""
+    import threading
+    import weakref
+
+    from api.services.integrations import blocking_calls
+    from api.services.integrations.noveum import completion
+
+    monkeypatch.setattr(blocking_calls, "_slots", weakref.WeakKeyDictionary())
+    monkeypatch.setattr(blocking_calls, "MAX_CONCURRENT_INTEGRATION_CALLS", 1)
+    monkeypatch.setattr(completion, "_CLIENT_SHUTDOWN_TIMEOUT_SECONDS", 0.2)
+    release = threading.Event()
+    sending = threading.Event()
+
+    def stuck_send(_trace):
+        sending.set()
+        release.wait(10)
+
+    client = MagicMock()
+    client.send_trace_dict.side_effect = stuck_send
+    context = _completion_context(logs={NOVEUM_PAYLOAD_LOG_KEY: _envelope()})
+    try:
+        with patch(_BUILD_CLIENT, return_value=client):
+            export = asyncio.create_task(
+                run_completion([_noveum_node(api_key="nv-key")], context)
+            )
+            await asyncio.wait_for(asyncio.to_thread(sending.wait, 5), timeout=5)
+            export.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(export, timeout=2)
+    finally:
+        release.set()
+    client.shutdown.assert_not_called()

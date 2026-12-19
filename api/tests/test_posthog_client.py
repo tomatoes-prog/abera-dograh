@@ -44,3 +44,18 @@ def test_posthog_client_is_disabled_by_default_even_with_an_api_key(monkeypatch)
     monkeypatch.setattr(posthog_client, "_posthog_client", None)
 
     assert posthog_client.get_posthog() is None
+
+
+def test_group_identify_reports_whether_it_was_queued(monkeypatch):
+    fake_posthog = FakePostHog()
+    monkeypatch.setattr(posthog_client, "get_posthog", lambda: fake_posthog)
+    assert posthog_client.group_identify("account", "team-1", {}) is True
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("queue full")
+
+    fake_posthog.group_identify = broken
+    assert posthog_client.group_identify("account", "team-1", {}) is False
+
+    monkeypatch.setattr(posthog_client, "get_posthog", lambda: None)
+    assert posthog_client.group_identify("account", "team-1", {}) is False

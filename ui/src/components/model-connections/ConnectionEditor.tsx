@@ -6,6 +6,8 @@ import { createProviderConnection, updateProviderConnection } from "@/client/sdk
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { clearVoiceCache } from "@/components/VoiceSelector";
+import { clearVoiceInfoCache } from "@/components/VoiceSelectorModal";
 import { apiErrorMessage } from "@/i18n/errors";
 import { useCopy } from "@/i18n/LocaleProvider";
 
@@ -75,13 +77,15 @@ export function ConnectionEditor({ catalog, connection, onSaved, providerKeys, r
                 : await createProviderConnection({ body: { ...body, provider } });
             if (result.error) throw new Error(apiErrorMessage(result.error, copy, "Failed to save provider connection"));
             if (!result.data) throw new Error("Failed to save provider connection");
+            clearVoiceCache(result.data.uuid);
+            clearVoiceInfoCache(result.data.uuid);
             await onSaved(result.data.uuid, result.data);
         } catch (cause) { setError(cause instanceof Error ? cause.message : copy("Failed to save provider connection")); }
         finally { setSaving(false); }
     }}>
         {!embedded && <div className="space-y-2">
             <h1 className="text-2xl font-bold">{connection ? copy("Edit Provider Connection") : copy("Add Provider")}</h1>
-            <p className="text-sm text-muted-foreground">{copy("Connect provider accounts, like OpenAI, Google Gemini, ElevenLabs using API Keys, then reuse it in your model configurations.")}</p>
+            <p className="text-sm text-muted-foreground">{copy("Connect provider accounts with their credentials, then reuse them in your model configurations.")}</p>
         </div>}
         {error && <p role="alert" className="rounded-md border border-destructive/40 p-3 text-sm text-destructive">{error}</p>}
         <div className="space-y-1.5">
@@ -93,6 +97,9 @@ export function ConnectionEditor({ catalog, connection, onSaved, providerKeys, r
         </div>
         <div className="space-y-1.5"><Label htmlFor="connection-name">{copy("Connection name")}</Label>
             <Input id="connection-name" required maxLength={128} placeholder={copy("Production account")} value={name} onChange={event => setName(event.target.value)} /></div>
+        {provider === "dograh" && <p className="text-sm text-muted-foreground">
+            {copy("Get a service key using your email at ")}<a className="underline" href="https://app.dograh.com/get-service-key" target="_blank" rel="noopener noreferrer">{copy("Dograh")}</a>{copy(", then paste it below.")}
+        </p>}
         {entry && <>
             {Object.keys(entry.connection_fields).length > 0 && <fieldset className="space-y-3">
                 <legend className="mb-2 text-sm font-semibold">{copy("Connection settings")}</legend>
@@ -101,7 +108,7 @@ export function ConnectionEditor({ catalog, connection, onSaved, providerKeys, r
             </fieldset>}
             {Object.keys(entry.credential_fields).length > 0 && <fieldset className="space-y-3">
                 <legend className="mb-2 text-sm font-semibold">{copy("Credentials")}</legend>
-                <SchemaFields key={`credentials-${provider}`} secret schema={{ properties: entry.credential_fields, required: entry.credential_required }} values={credentials}
+                <SchemaFields key={`credentials-${provider}`} secret provider={provider} schema={{ properties: entry.credential_fields, required: entry.credential_required }} values={credentials}
                     configuredFields={connection?.configured_credentials} onChange={(field, value) => setCredentials(previous => changeField(previous, field, value))} />
             </fieldset>}
         </>}

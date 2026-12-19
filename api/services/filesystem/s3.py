@@ -1,14 +1,14 @@
 import os
-import aiofiles
 from contextlib import asynccontextmanager
-
-from api.services.filesystem.quota import StorageQuotaExceeded, storage_write_lock
-
 from typing import Any, Dict, Optional
+from urllib.parse import urlencode
 
 import aioboto3
+import aiofiles
 from botocore.config import Config
 from botocore.exceptions import ClientError
+
+from api.services.filesystem.quota import StorageQuotaExceeded, storage_write_lock
 
 from .base import AsyncReadable, BaseFileSystem
 
@@ -41,11 +41,23 @@ class S3FileSystem(BaseFileSystem):
             public_endpoint_url: Browser-accessible endpoint used only when
                 signing GET/PUT URLs. Reads and writes use ``endpoint_url``.
         """
-        if storage_limit_bytes is not None and (storage_limit_bytes < 1 or not key_prefix):
-            raise ValueError("Managed storage requires a positive limit and tenant prefix")
+        if storage_limit_bytes is not None and (
+            storage_limit_bytes < 1 or not key_prefix
+        ):
+            raise ValueError(
+                "Managed storage requires a positive limit and tenant prefix"
+            )
         self.storage_limit_bytes = storage_limit_bytes
         self.bucket_name = bucket_name
         self.key_prefix = key_prefix.strip("/")
+        self._upload_args = {}
+        if self.key_prefix.startswith("subscriptions/"):
+            self._upload_args["Tagging"] = urlencode(
+                {
+                    "abera:product-id": "abera-dograh",
+                    "abera:subscription-id": self.key_prefix.split("/")[1],
+                }
+            )
         self.region_name = region_name
         self.endpoint_url = endpoint_url
         self.public_endpoint_url = public_endpoint_url
@@ -64,6 +76,75 @@ class S3FileSystem(BaseFileSystem):
         if not self.key_prefix:
             return file_path
         return f"{self.key_prefix}/{file_path.lstrip('/')}"
+
+    async def adelete_file(self, file_path: str) -> bool:
+        key = self._key(file_path)
+        async with self.session.client("s3", **self._client_kwargs()) as client:
+            # Include delete markers and noncurrent versions. Prefix matching
+            # alone must never authorize erasing a similarly named object.
+            async for page in client.get_paginator("list_object_versions").paginate(
+                Bucket=self.bucket_name, Prefix=key
+            ):
+                for item in page.get("Versions", []) + page.get("DeleteMarkers", []):
+                    if item["Key"] == key:
+                        await client.delete_object(
+                            Bucket=self.bucket_name,
+                            Key=key,
+                            VersionId=item["VersionId"],
+                        )
+            async for page in client.get_paginator("list_object_versions").paginate(
+                Bucket=self.bucket_name, Prefix=key
+            ):
+                if any(
+                    item["Key"] == key
+                    for item in page.get("Versions", []) + page.get("DeleteMarkers", [])
+                ):
+                    return False
+            try:
+                await client.head_object(Bucket=self.bucket_name, Key=key)
+            except ClientError as error:
+                if error.response["Error"]["Code"] in {"404", "NoSuchKey", "NotFound"}:
+                    return True
+                raise
+            return False
+
+    async def alist_object_versions(self, prefix: str, cursor=None):
+        physical_prefix = self._key(prefix)
+        arguments = {
+            "Bucket": self.bucket_name,
+            "Prefix": physical_prefix,
+            "MaxKeys": 500,
+        }
+        if cursor:
+            if (
+                not isinstance(cursor, dict)
+                or set(cursor) - {"KeyMarker", "VersionIdMarker"}
+                or not str(cursor.get("KeyMarker", "")).startswith(physical_prefix)
+            ):
+                raise ValueError("El inventario está fuera del prefijo autorizado.")
+            arguments.update(cursor)
+        async with self.session.client("s3", **self._client_kwargs()) as client:
+            page = await client.list_object_versions(**arguments)
+        if type(page.get("IsTruncated")) is not bool:
+            raise ValueError("El inventario no confirmó su paginación.")
+        rows = []
+        for item in page.get("Versions", []) + page.get("DeleteMarkers", []):
+            if not item["Key"].startswith(physical_prefix):
+                raise ValueError("El inventario cambió de organización.")
+            relative = (
+                item["Key"][len(self.key_prefix) + 1 :]
+                if self.key_prefix
+                else item["Key"]
+            )
+            rows.append({"key": relative, "modified_at": item["LastModified"]})
+        next_cursor = None
+        if page["IsTruncated"]:
+            next_cursor = {"KeyMarker": page["NextKeyMarker"]}
+            if page.get("NextVersionIdMarker"):
+                next_cursor["VersionIdMarker"] = page["NextVersionIdMarker"]
+            if next_cursor == cursor:
+                raise ValueError("El inventario no avanzó.")
+        return rows, next_cursor
 
     def _client_kwargs(self, *, for_presigning: bool = False) -> Dict[str, Any]:
         """Common kwargs for every ``session.client("s3", ...)`` call.
@@ -89,14 +170,22 @@ class S3FileSystem(BaseFileSystem):
         async with storage_write_lock(self.bucket_name, self.key_prefix):
             used = 0
             paginator = client.get_paginator("list_objects_v2")
-            async for page in paginator.paginate(Bucket=self.bucket_name, Prefix=self.key_prefix + "/"):
+            async for page in paginator.paginate(
+                Bucket=self.bucket_name, Prefix=self.key_prefix + "/"
+            ):
                 used += sum(item["Size"] for item in page.get("Contents", []))
             previous = 0
             try:
-                existing = await client.head_object(Bucket=self.bucket_name, Key=self._key(path))
+                existing = await client.head_object(
+                    Bucket=self.bucket_name, Key=self._key(path)
+                )
                 previous = existing["ContentLength"]
             except ClientError as exc:
-                if exc.response["Error"]["Code"] not in {"404", "NoSuchKey", "NotFound"}:
+                if exc.response["Error"]["Code"] not in {
+                    "404",
+                    "NoSuchKey",
+                    "NotFound",
+                }:
                     raise
             if used - previous + size > self.storage_limit_bytes:
                 raise StorageQuotaExceeded("El almacenamiento contratado está agotado")
@@ -108,7 +197,10 @@ class S3FileSystem(BaseFileSystem):
                 data = await content.read()
                 async with self._write_budget(s3_client, file_path, len(data)):
                     await s3_client.put_object(
-                        Bucket=self.bucket_name, Key=self._key(file_path), Body=data
+                        Bucket=self.bucket_name,
+                        Key=self._key(file_path),
+                        Body=data,
+                        **self._upload_args,
                     )
             return True
         except ClientError:
@@ -117,9 +209,14 @@ class S3FileSystem(BaseFileSystem):
     async def aupload_file(self, local_path: str, destination_path: str) -> bool:
         try:
             async with self.session.client("s3", **self._client_kwargs()) as s3_client:
-                async with self._write_budget(s3_client, destination_path, os.path.getsize(local_path)):
+                async with self._write_budget(
+                    s3_client, destination_path, os.path.getsize(local_path)
+                ):
                     await s3_client.upload_file(
-                        local_path, self.bucket_name, self._key(destination_path)
+                        local_path,
+                        self.bucket_name,
+                        self._key(destination_path),
+                        ExtraArgs=self._upload_args,
                     )
             return True
         except ClientError:
@@ -223,14 +320,20 @@ class S3FileSystem(BaseFileSystem):
         except ClientError:
             return None
 
-    async def adownload_file(self, source_path: str, local_path: str, *, max_size: int | None = None) -> bool:
+    async def adownload_file(
+        self, source_path: str, local_path: str, *, max_size: int | None = None
+    ) -> bool:
         """Download a file from S3 to local path."""
         try:
             async with self.session.client("s3", **self._client_kwargs()) as s3_client:
                 if max_size is None:
-                    await s3_client.download_file(self.bucket_name, self._key(source_path), local_path)
+                    await s3_client.download_file(
+                        self.bucket_name, self._key(source_path), local_path
+                    )
                 else:
-                    response = await s3_client.get_object(Bucket=self.bucket_name, Key=self._key(source_path))
+                    response = await s3_client.get_object(
+                        Bucket=self.bucket_name, Key=self._key(source_path)
+                    )
                     # StreamingBody.__aenter__ returns the underlying HTTP
                     # response, whose read() does not accept a chunk size.
                     # Keep the SDK wrapper for bounded reads and length checks.
@@ -243,7 +346,9 @@ class S3FileSystem(BaseFileSystem):
                             while chunk := await body.read(64 * 1024):
                                 received += len(chunk)
                                 if received > max_size:
-                                    raise ValueError("El documento supera el tamaño permitido.")
+                                    raise ValueError(
+                                        "El documento supera el tamaño permitido."
+                                    )
                                 await output.write(chunk)
             return True
         except ClientError:
@@ -253,12 +358,19 @@ class S3FileSystem(BaseFileSystem):
         """Copy a file within S3 (server-side copy)."""
         try:
             async with self.session.client("s3", **self._client_kwargs()) as s3_client:
-                source = await s3_client.head_object(Bucket=self.bucket_name, Key=self._key(source_path))
-                async with self._write_budget(s3_client, destination_path, source["ContentLength"]):
+                source = await s3_client.head_object(
+                    Bucket=self.bucket_name, Key=self._key(source_path)
+                )
+                async with self._write_budget(
+                    s3_client, destination_path, source["ContentLength"]
+                ):
                     await s3_client.copy_object(
                         Bucket=self.bucket_name,
                         Key=self._key(destination_path),
-                        CopySource={"Bucket": self.bucket_name, "Key": self._key(source_path)},
+                        CopySource={
+                            "Bucket": self.bucket_name,
+                            "Key": self._key(source_path),
+                        },
                     )
             return True
         except ClientError:

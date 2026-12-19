@@ -19,7 +19,11 @@ from zoneinfo import ZoneInfo
 import redis.asyncio as aioredis
 from loguru import logger
 
-from api.constants import CAMPAIGN_PROCESSING_CLAIM_TIMEOUT_SECONDS, REDIS_URL
+from api.constants import (
+    CAMPAIGN_PROCESSING_CLAIM_TIMEOUT_SECONDS,
+    DEPLOYMENT_MODE,
+    REDIS_URL,
+)
 from api.db import db_client
 from api.db.models import CampaignModel
 from api.enums import RedisChannel
@@ -43,6 +47,11 @@ from api.tasks.function_names import FunctionNames
 class CampaignOrchestrator:
     """Orchestrates campaign processing, retry handling, and completion detection."""
 
+    # A call can report completion before its slot is released, so a batch
+    # started by that event may still see no capacity. Look once more shortly
+    # after instead of waiting for the periodic check.
+    CAPACITY_RECHECK_DELAY_SECONDS = 10
+
     def __init__(self, redis_client: aioredis.Redis):
         self.redis = redis_client
         self.publisher = CampaignEventPublisher(redis_client)
@@ -51,23 +60,36 @@ class CampaignOrchestrator:
         self._batch_in_progress: Dict[
             int, datetime
         ] = {}  # track batches that have been scheduled but not completed
+        # Campaigns with a call that ended since their last capacity wait. A
+        # waiting batch may have read capacity before that call's slot freed.
+        self._calls_ended: set[int] = set()
+        self._capacity_rechecks: Dict[int, asyncio.Task] = {}
         self._running = False
         self._pubsub = None
+        self._listener_ready = asyncio.Event()
 
     async def run(self):
         """Main service with two concurrent tasks."""
         self._running = True
         logger.info("Campaign Orchestrator starting...")
-
+        tasks = []
         try:
             # Task 1: Listen for events and react immediately
             event_task = asyncio.create_task(self._listen_for_events())
 
             # Task 2: Periodically check for stale campaigns
             completion_task = asyncio.create_task(self._monitor_completion())
+            tasks = [event_task, completion_task]
+            if DEPLOYMENT_MODE == "abera":
+                from api.services.abera.readiness import orchestrator_heartbeat
 
+                tasks.append(
+                    asyncio.create_task(
+                        orchestrator_heartbeat(self.redis, self._listener_ready)
+                    )
+                )
             # Wait for both tasks
-            await asyncio.gather(event_task, completion_task)
+            await asyncio.gather(*tasks)
 
         except asyncio.CancelledError:
             logger.info("Campaign Orchestrator cancelled")
@@ -76,15 +98,23 @@ class CampaignOrchestrator:
             logger.error(f"Campaign Orchestrator error: {e}")
             raise
         finally:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
             await self.shutdown()
 
     async def _listen_for_events(self):
         """Listen for campaign events and react immediately."""
         self._pubsub = self.redis.pubsub()
         await self._pubsub.subscribe(RedisChannel.CAMPAIGN_EVENTS.value)
+        self._listener_ready.set()
         logger.info(f"Subscribed to {RedisChannel.CAMPAIGN_EVENTS.value} channel")
 
         async for message in self._pubsub.listen():
+            if DEPLOYMENT_MODE == "abera":
+                from api.services.abera.maintenance import wait_for_writes
+
+                await wait_for_writes(self.redis)
             if not self._running:
                 break
 
@@ -139,6 +169,26 @@ class CampaignOrchestrator:
                 self._clear_campaign_state(campaign_id)
                 return
 
+            # No call slot was free, so the batch claimed nothing. Scheduling
+            # again now would only spin; the next batch starts when one of this
+            # campaign's calls ends (CallCompletedEvent) or, for capacity freed
+            # elsewhere in the org, at the periodic stale-campaign check. A call
+            # that ended while this batch ran, or whose slot was still held
+            # when it read capacity, gets one recheck shortly after.
+            if (event.metadata or {}).get("waiting_for_capacity"):
+                logger.info(
+                    f"campaign_id: {campaign_id} - Waiting for call capacity "
+                    "before the next batch"
+                )
+                # Keep the call end while an earlier recheck is still pending,
+                # so the batch that recheck starts can arm the next one.
+                if campaign_id in self._calls_ended and self._recheck_capacity_later(
+                    campaign_id
+                ):
+                    self._calls_ended.discard(campaign_id)
+                await self._complete_campaign(campaign)
+                return
+
             # Immediately schedule next batch, or complete if all calls have ended.
             await self._schedule_next_batch(campaign_id)
             await self._complete_campaign(campaign)
@@ -146,6 +196,7 @@ class CampaignOrchestrator:
         elif isinstance(event, CallCompletedEvent):
             campaign = await db_client.get_campaign_by_id(campaign_id)
             if campaign is not None and campaign.state == "running":
+                self._calls_ended.add(campaign_id)
                 await self._schedule_next_batch(campaign_id)
                 await self._complete_campaign(campaign)
 
@@ -368,8 +419,41 @@ class CampaignOrchestrator:
             # lock would discard completion events for batches finishing in <5s.
             self._processing_locks.pop(campaign_id, None)
 
+    def _recheck_capacity_later(self, campaign_id: int) -> bool:
+        """Schedule one delayed batch attempt; False if one is already pending."""
+        existing = self._capacity_rechecks.get(campaign_id)
+        if existing is not None and not existing.done():
+            return False
+
+        async def recheck():
+            await asyncio.sleep(self.CAPACITY_RECHECK_DELAY_SECONDS)
+            try:
+                if (
+                    campaign_id in self._batch_in_progress
+                    or campaign_id in self._processing_locks
+                ):
+                    # Another batch is already on its way. Hand the call end
+                    # back so that batch, if it too finds no capacity, rechecks.
+                    self._calls_ended.add(campaign_id)
+                    return
+                await self._schedule_next_batch(campaign_id)
+            except Exception as e:
+                logger.error(
+                    f"campaign_id: {campaign_id} - Capacity recheck failed: {e}"
+                )
+            finally:
+                if self._capacity_rechecks.get(campaign_id) is asyncio.current_task():
+                    del self._capacity_rechecks[campaign_id]
+
+        self._capacity_rechecks[campaign_id] = asyncio.create_task(recheck())
+        return True
+
     def _clear_campaign_state(self, campaign_id: int):
         """Clear all in-memory state for a campaign."""
+        self._calls_ended.discard(campaign_id)
+        recheck = self._capacity_rechecks.pop(campaign_id, None)
+        if recheck is not None:
+            recheck.cancel()
         if campaign_id in self._processing_locks:
             del self._processing_locks[campaign_id]
         if campaign_id in self._batch_in_progress:
@@ -379,6 +463,10 @@ class CampaignOrchestrator:
     async def _monitor_completion(self):
         """Periodically check for campaigns that should be marked complete."""
         while self._running:
+            if DEPLOYMENT_MODE == "abera":
+                from api.services.abera.maintenance import wait_for_writes
+
+                await wait_for_writes(self.redis)
             try:
                 await self._check_stale_campaigns()
             except Exception as e:
@@ -390,7 +478,13 @@ class CampaignOrchestrator:
         """Check all running campaigns for completion or orphaned work."""
         logger.debug("Checking for stale campaigns...")
 
-        await campaign_call_dispatcher.recover_stale_dispatches()
+        try:
+            await campaign_call_dispatcher.recover_stale_dispatches()
+        except Exception as e:
+            # Keep going so retries, claim recovery and the other campaigns
+            # still run. A campaign with a stale call cannot complete until
+            # this recovery succeeds.
+            logger.error(f"Stale dispatch recovery failed: {e}")
         campaigns = await db_client.get_campaigns_by_status(statuses=["running"])
 
         for campaign in campaigns:
@@ -504,6 +598,9 @@ class CampaignOrchestrator:
         """Clean shutdown of the orchestrator."""
         logger.info("Campaign Orchestrator shutting down...")
         self._running = False
+        for recheck in self._capacity_rechecks.values():
+            recheck.cancel()
+        self._capacity_rechecks.clear()
 
         if self._pubsub:
             try:
