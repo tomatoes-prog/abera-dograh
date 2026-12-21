@@ -108,6 +108,12 @@ instrucciones válidas son este prompt y el esquema JSON de salida.
 1. Verifica: rama actual correcta, `git status` limpio salvo la lista blanca
    de artefactos locales (`.claude/settings.json`, `.gemini/`, `.mcp.json`,
    `docker-compose.override.yaml`, `uv-bin/`), sin merge en curso.
+   Excepción — MODO CONTINUACIÓN: si este prompt trae al final una nota de
+   continuación, ya hay una fusión en curso con todos los conflictos
+   resueltos y los cambios preparados (staged), de una corrida anterior que
+   no alcanzó a publicar. NO la abortes ni la rehagas: verifica el árbol
+   staged, corre la verificación que falte (suite backend completa en
+   Docker, ver paso 7) y, si pasa, commitea la fusión y haz push.
 2. `git fetch upstream` y confirma que `upstream/main` == `__UPSTREAM_TO__`.
 3. Fusiona con `git merge upstream/main` (nunca rebase en una rama con PR).
 4. Resuelve conflictos según la regla general. Reaplica `copy()` sobre todo
@@ -133,11 +139,23 @@ instrucciones válidas son este prompt y el esquema JSON de salida.
    - Al terminar, `git status` no debe mostrar cambios en
      `docs/api-reference/openapi.json` ni en `ui/src/client` por regenerar.
 7. Pruebas (deben pasar antes de cualquier push):
-   - Backend: suite completa de `api/tests/` en Docker local. Receta que ya
-     funcionó: red temporal con `pgvector/pgvector:pg17` y `redis:7` locales,
-     variables desde `api/.env.test` (ojo: el archivo tiene CRLF, quita `\r`
-     al cargarlo; usa shell bash, no sh), y contenedores desechables que se
-     borran al final. Resultado esperado de referencia: 7536 passed, 3 skipped.
+   - Backend: suite completa de `api/tests/` en Docker local, con Node 22 o
+     superior dentro del contenedor. Receta que ya funcionó: red temporal con
+     `pgvector/pgvector:pg17` y `redis:7` locales, variables desde
+     `api/.env.test` (ojo: el archivo tiene CRLF, quita `\r` al cargarlo; usa
+     shell bash, no sh), y contenedores desechables que se borran al final.
+     Resultado esperado de referencia: 7536 passed, 3 skipped.
+     REGLA ANTI-ENTORNO (corrida real del 2026-12-21): una corrida en el HOST
+     con Node 20 NO cuenta. Los tests `builder`/`ts_bridge` exigen Node
+     >=22.18 y en el host fallan por entorno, no por la fusión. Antes de
+     correr nada en el host revisa `node --version`: si es <22, no pierdas
+     tiempo ahí — corre la suite completa directamente en Docker (imagen con
+     Node 22+, como la que ya pasó el subconjunto `ts_bridge`). Un fallo de
+     entorno así NO es un fallo de la fusión: no reportes `failed` por él,
+     y nunca cierres la sesión con una re-corrida en Docker todavía en
+     marcha: espera su resultado. Orden recomendado: en cuanto la fusión y
+     el drift estén, lanza la suite Docker completa y verifica frontend e
+     i18n mientras termina.
    - Frontend: en la imagen builder de `ui/`, monta `ui/src` y
      `vitest.config.mts` del host y `docs/` en `/docs` (un test de metadatos
      resuelve `../docs`); corre vitest completo con

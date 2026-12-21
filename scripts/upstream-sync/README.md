@@ -31,8 +31,8 @@ Task Scheduler (Windows) -> wsl.exe -> run-sync.sh -> sync_upstream.py
   4. Python verifica el resultado: árbol limpio, HEAD nuevo, HEAD contiene
      la punta upstream, tests reportados OK, ruff format --check api.
      Si algo falla -> Telegram FALLO y no se hace push desde Python.
-  5. Push al fork (actualiza solo el PR #6) + comentario en el PR + Telegram
-     con el resumen. Los conflictos resueltos vienen listados.
+  5. Push al fork con Git (actualiza solo el PR #6; el proceso nunca usa
+     `gh`) + Telegram con el resumen. Los conflictos vienen listados.
 ```
 
 Códigos de salida: `0` ok/sin novedades, `2` detenido por conflicto

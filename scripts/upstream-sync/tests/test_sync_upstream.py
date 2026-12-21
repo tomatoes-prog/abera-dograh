@@ -133,6 +133,21 @@ elif mode == "slow":
          "merge", "--no-edit", "upstream/main"],
         check=True, capture_output=True, text=True)
     print(json.dumps(result()))
+elif mode == "prepare":
+    subprocess.run(
+        ["git", "-c", "user.name=tests", "-c", "user.email=tests@example.invalid",
+         "merge", "--no-ff", "--no-commit", "--no-edit", "upstream/main"],
+        check=True, capture_output=True, text=True)
+    print(json.dumps(result(status="failed", summary_es="Quedó preparada sin publicar.",
+                             merge_commit=None)))
+elif mode == "complete":
+    subprocess.run(
+        ["git", "-c", "user.name=tests", "-c", "user.email=tests@example.invalid",
+         "commit", "--no-edit"],
+        check=True, capture_output=True, text=True)
+    head = subprocess.run(["git", "rev-parse", "--short", "HEAD"],
+                          capture_output=True, text=True).stdout.strip()
+    print(json.dumps(result(merge_commit=head)))
 elif mode == "garbage":
     print("esto no es json")
 else:
@@ -324,6 +339,23 @@ class SyncUpstreamTests(unittest.TestCase):
             any("sigue en marcha" in t for t in self.telegram.texts()),
             "Durante la sesión debió llegar un mensaje intermedio de avance",
         )
+
+    def test_resume_prepared_merge_next_run(self) -> None:
+        self.advance_upstream()
+        os.environ["FAKE_MUSE_MODE"] = "prepare"
+        code1 = self.run_sync()
+        self.assertEqual(code1, sync.EXIT_FAILED)
+        self.assertEqual(self.state()["last_status"], "failed_merge_prepared")
+        runner = sync.Runner(self.work)
+        self.assertTrue(sync.merge_prepared(runner))
+
+        os.environ["FAKE_MUSE_MODE"] = "complete"
+        code2 = self.run_sync()
+        self.assertEqual(code2, sync.EXIT_OK)
+        self.assertFalse(sync.merge_prepared(runner))
+        self.assertEqual(self.state()["last_status"], "merged")
+        fork_head = git(self.tmp / "fork.git", "rev-parse", BRANCH).stdout.strip()
+        self.assertEqual(fork_head, git(self.work, "rev-parse", "HEAD").stdout.strip())
 
     def test_check_only_never_calls_muse(self) -> None:
         self.advance_upstream()

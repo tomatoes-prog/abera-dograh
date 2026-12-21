@@ -312,11 +312,30 @@ def dirty_paths(runner: Runner) -> list[str]:
     return dirty
 
 
-def preflight(runner: Runner, target_branch: str) -> str | None:
+def merge_prepared(runner: Runner) -> bool:
+    """True when a merge is in progress, fully resolved and staged, with no
+    unstaged leftovers: a previous session did the work but never committed
+    (e.g. it reported failed before finishing verification)."""
+    try:
+        git_dir = Path(runner.git_out("rev-parse", "--absolute-git-dir"))
+    except RuntimeError:
+        return False
+    if not (git_dir / "MERGE_HEAD").exists():
+        return False
+    unmerged = runner.git_out("diff", "--name-only", "--diff-filter=U")
+    unstaged = runner.git_out("diff", "--name-only")
+    return not unmerged and not unstaged
+
+
+def preflight(
+    runner: Runner, target_branch: str, *, allow_prepared_merge: bool = False
+) -> str | None:
     """Return an error string, or None when the run may proceed."""
     branch = runner.git_out("branch", "--show-current")
     if branch != target_branch:
         return f"Rama actual '{branch}' distinta de la de destino '{target_branch}'."
+    if allow_prepared_merge and merge_prepared(runner):
+        return None
     git_dir = Path(runner.git_out("rev-parse", "--absolute-git-dir"))
     if (git_dir / "MERGE_HEAD").exists():
         return "Hay un merge en curso sin terminar."
@@ -375,20 +394,35 @@ def contains_upstream(runner: Runner, upstream_sha: str) -> bool:
     return proc.returncode == 0
 
 
+RESUME_NOTE = """
+
+MODO CONTINUACIÓN: una corrida anterior dejó esta misma fusión resuelta y
+preparada (staged) pero no la publicó. No repitas la fusión: verifica lo
+preparado, completa la verificación que falta (suite backend completa en
+Docker con Node 22+) y, si pasa, commitea y haz push.
+"""
+
+
 def render_prompt(
-    target_branch: str, from_sha: str, to_sha: str, commits: list[str]
+    target_branch: str,
+    from_sha: str,
+    to_sha: str,
+    commits: list[str],
+    *,
+    resume: bool = False,
 ) -> str:
     text = PROMPT_FILE.read_text(encoding="utf-8")
     commit_list = (
         "\n".join(f"- {sanitize_commit_line(line)}" for line in commits)
         or "- (ninguno)"
     )
-    return (
+    rendered = (
         text.replace("__TARGET_BRANCH__", target_branch)
         .replace("__UPSTREAM_FROM__", from_sha[:12])
         .replace("__UPSTREAM_TO__", to_sha[:12])
         .replace("__NEW_COMMITS__", commit_list)
     )
+    return rendered + RESUME_NOTE if resume else rendered
 
 
 def parse_muse_result(stdout_text: str) -> dict:
@@ -418,6 +452,7 @@ def run_muse(
     commits: list[str],
     timeout_seconds: int,
     log_file: Path,
+    resume: bool = False,
 ) -> dict:
     muse_bin = env("SYNC_MUSE_BIN", "")
     if not muse_bin:
@@ -425,7 +460,7 @@ def run_muse(
         if not found:
             raise RuntimeError("No se encontró el binario 'muse' en PATH.")
         muse_bin = found
-    prompt_text = render_prompt(target_branch, from_sha, to_sha, commits)
+    prompt_text = render_prompt(target_branch, from_sha, to_sha, commits, resume=resume)
     rendered = log_file.parent / "prompt-rendered.md"
     rendered.write_text(prompt_text, encoding="utf-8")
     args = [
@@ -527,33 +562,6 @@ def verify_after_muse(
 
 def push_branch(runner: Runner, target_branch: str) -> None:
     runner.git("push", "origin", target_branch)
-
-
-def comment_pr(result: dict, pr_number: int) -> None:
-    """Best-effort PR comment; failures never fail the run."""
-    gh = shutil.which("gh")
-    if not gh:
-        return
-    tests = result.get("tests", {})
-    body = (
-        "Sincronización automática con el upstream.\n\n"
-        f"- Upstream: {result.get('upstream_from', '?')} → "
-        f"{result.get('upstream_to', '?')}\n"
-        f"- Commit de fusión: {result.get('merge_commit') or 'n/a'}\n"
-        f"- Tests: backend={tests.get('backend')}, "
-        f"frontend={tests.get('frontend')}, drift={tests.get('drift')}\n"
-        f"- {result.get('summary_es', '')}\n"
-    )
-    try:
-        subprocess.run(
-            [gh, "pr", "comment", str(pr_number), "--body", body],
-            capture_output=True,
-            text=True,
-            timeout=120,
-            check=False,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        log_line(f"gh pr comment falló (no fatal): {exc}")
 
 
 def cleanup_old_logs(logs_dir: Path, today: str) -> int:
@@ -742,7 +750,12 @@ def main(argv: list[str] | None = None) -> int:
             log_line(f"Limpieza diaria de logs: {removed} archivos viejos borrados.")
         notify(msg_start(args.branch))
         log_line(f"Inicio. Repo={repo} rama={args.branch}")
-        error = preflight(runner, args.branch)
+        resume = state.data.get("last_status") == "failed_merge_prepared"
+        error = preflight(runner, args.branch, allow_prepared_merge=resume)
+        if resume and error is None and merge_prepared(runner):
+            log_line("Modo continuación: hay una fusión preparada por terminar.")
+        else:
+            resume = False
         if error:
             state.save(last_status="failed_preflight")
             notify(msg_failed(error))
@@ -791,6 +804,7 @@ def main(argv: list[str] | None = None) -> int:
                 commits=commits,
                 timeout_seconds=args.timeout,
                 log_file=log_file,
+                resume=resume,
             )
         except subprocess.TimeoutExpired:
             state.save(last_status="failed_timeout")
@@ -826,12 +840,18 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_CONFLICT
 
         if status != "merged":
-            state.save(last_status="failed_reported")
-            notify(
-                msg_failed(
-                    f"Muse reportó estado '{status}': {result.get('summary_es', '')}"
-                )
+            prepared = merge_prepared(runner)
+            state.save(
+                last_status="failed_merge_prepared" if prepared else "failed_reported"
             )
+            detail = f"Muse reportó estado '{status}': {result.get('summary_es', '')}"
+            if prepared:
+                detail += (
+                    "\nLa fusión quedó preparada en el árbol (sin conflictos "
+                    "pendientes): la corrida de mañana la continúa y la "
+                    "verifica en modo continuación."
+                )
+            notify(msg_failed(detail))
             return EXIT_FAILED
 
         errors = verify_after_muse(
@@ -859,7 +879,6 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 return EXIT_FAILED
 
-        comment_pr(result, args.pr)
         state.save(
             last_upstream_sha=to_sha,
             last_status="merged",
