@@ -25,6 +25,7 @@ from api.services.authz.permissions import Perm
 from api.services.model_services.transcription import transcribe_uploaded_audio
 from api.services.pipecat.recording_audio_cache import invalidate_recording_cache
 from api.services.storage import storage_fs
+from api.utils.storage_keys import is_organization_recording_key, is_plain_filename
 
 router = APIRouter(prefix="/workflow-recordings", tags=["workflow-recordings"])
 
@@ -86,6 +87,8 @@ async def get_upload_urls(
     # Validate the whole batch before issuing any upload grants.
     for descriptor in request.files:
         _validate_audio_filename(descriptor.filename)
+    if not all(is_plain_filename(fd.filename) for fd in request.files):
+        raise HTTPException(status_code=400, detail="Invalid filename")
     try:
         items = []
         for fd in request.files:
@@ -157,20 +160,25 @@ async def create_recordings(
     """Create one or more recording records after audio files have been uploaded."""
     if not user.selected_organization_id:
         raise HTTPException(400, "Selecciona una organización.")
-    # A recording must never reference an object in another tenant's prefix.
+    # The key comes back from the client, so it must still be the caller's own.
+    if not all(
+        is_organization_recording_key(rec.storage_key, user.selected_organization_id)
+        for rec in request.recordings
+    ):
+        logger.warning(
+            f"Rejected recording with a storage key outside the organization: "
+            f"user {user.id}, org {user.selected_organization_id}"
+        )
+        raise HTTPException(status_code=400, detail="Invalid recording storage key")
+    # A recording must never reference an object granted for another recording.
     for rec_req in request.recordings:
         filename = rec_req.storage_key.split("/")[-1]
         _validate_audio_filename(filename)
-        expected_prefix = f"recordings/{user.selected_organization_id}/"
         key_parts = rec_req.storage_key.split("/")
-        key_belongs = rec_req.storage_key.startswith(expected_prefix) and (
-            (len(key_parts) == 3 and filename == key_parts[2])
-            or (len(key_parts) == 4 and key_parts[2] == rec_req.recording_id)
-        )
+        key_belongs = len(key_parts) == 4 and key_parts[2] == rec_req.recording_id
         if (
             not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", rec_req.recording_id)
             or not key_belongs
-            or ".." in rec_req.storage_key.split("/")
         ):
             raise HTTPException(403, "El audio no pertenece a esta organización.")
     committed = False

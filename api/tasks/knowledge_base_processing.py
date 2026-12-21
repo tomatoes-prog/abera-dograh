@@ -6,6 +6,7 @@ embedding requests use the organization's explicitly configured provider.
 
 import os
 import tempfile
+from contextlib import aclosing
 
 from arq import Retry
 from loguru import logger
@@ -79,6 +80,27 @@ async def process_knowledge_base_document(
         raise ValueError("El documento no pertenece a esta organización.")
 
     try:
+        # Imported here: knowledge_base_content imports this module.
+        from api.services.knowledge_base_content import is_organization_storage_key
+
+        document = await db_client.get_document_by_id(document_id)
+        if (
+            not document
+            or document.organization_id != organization_id
+            or not is_organization_storage_key(s3_key, organization_id)
+        ):
+            logger.warning(
+                f"Refusing to process document {document_id}: storage key is "
+                f"outside organization {organization_id}"
+            )
+            if document:
+                await db_client.update_document_status(
+                    document_id,
+                    "failed",
+                    error_message="The uploaded file could not be found.",
+                )
+            return
+
         await db_client.update_document_status(document_id, "processing")
 
         filename = document.filename
@@ -236,34 +258,35 @@ async def process_knowledge_base_document(
             resolve_correlation=False,
         )
 
-        extracted_chunks = processing_result.get("chunks", [])
-        if not extracted_chunks:
-            raise ValueError("No se encontraron fragmentos de texto para indexar.")
+        async with aclosing(embedding_service):
+            extracted_chunks = processing_result.get("chunks", [])
+            if not extracted_chunks:
+                raise ValueError("No se encontraron fragmentos de texto para indexar.")
 
-        chunk_records = []
-        chunk_texts = []
-        for chunk in extracted_chunks:
-            contextualized = chunk.get("contextualized_text") or chunk["chunk_text"]
-            chunk_records.append(
-                KnowledgeBaseChunkModel(
-                    document_id=document_id,
-                    organization_id=organization_id,
-                    chunk_text=chunk["chunk_text"],
-                    contextualized_text=contextualized,
-                    chunk_index=chunk["chunk_index"],
-                    chunk_metadata=chunk.get("chunk_metadata") or {},
-                    embedding_model=embedding_service.get_model_id(),
-                    embedding_dimension=embedding_service.get_embedding_dimension(),
-                    token_count=chunk.get("token_count", 0),
+            chunk_records = []
+            chunk_texts = []
+            for chunk in extracted_chunks:
+                contextualized = chunk.get("contextualized_text") or chunk["chunk_text"]
+                chunk_records.append(
+                    KnowledgeBaseChunkModel(
+                        document_id=document_id,
+                        organization_id=organization_id,
+                        chunk_text=chunk["chunk_text"],
+                        contextualized_text=contextualized,
+                        chunk_index=chunk["chunk_index"],
+                        chunk_metadata=chunk.get("chunk_metadata") or {},
+                        embedding_model=embedding_service.get_model_id(),
+                        embedding_dimension=embedding_service.get_embedding_dimension(),
+                        token_count=chunk.get("token_count", 0),
+                    )
                 )
-            )
-            chunk_texts.append(contextualized)
+                chunk_texts.append(contextualized)
 
-        logger.info(
-            f"Generating embeddings for {len(chunk_texts)} chunks "
-            f"using {embedding_service.get_model_id()}"
-        )
-        embeddings = await _embed_texts_in_batches(embedding_service, chunk_texts)
+            logger.info(
+                f"Generating embeddings for {len(chunk_texts)} chunks "
+                f"using {embedding_service.get_model_id()}"
+            )
+            embeddings = await _embed_texts_in_batches(embedding_service, chunk_texts)
         if len(embeddings) != len(chunk_records):
             raise ValueError(
                 "Embedding count mismatch: "

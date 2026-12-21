@@ -125,6 +125,7 @@ async def test_failed_embedding_preserves_previous_live_chunks(local_task, monke
         get_model_id=lambda: "text-embedding-3-small",
         get_embedding_dimension=lambda: 1536,
         embed_texts=AsyncMock(side_effect=ValueError("provider rejected request")),
+        aclose=AsyncMock(),
     )
     monkeypatch.setattr(
         task, "build_embedding_service", AsyncMock(return_value=service)
@@ -162,6 +163,7 @@ async def test_vector_index_writes_only_after_all_embeddings_succeed(
         get_model_id=lambda: "text-embedding-3-small",
         get_embedding_dimension=lambda: 1536,
         embed_texts=AsyncMock(return_value=[[0.0] * 1536]),
+        aclose=AsyncMock(),
     )
     monkeypatch.setattr(
         task, "build_embedding_service", AsyncMock(return_value=service)
@@ -185,9 +187,9 @@ async def test_api_rejects_foreign_or_forged_key_before_database_write(
     with pytest.raises(HTTPException) as error:
         await routes.process_document(
             ProcessDocumentRequestSchema(document_uuid=DOCUMENT_UUID, s3_key=key),
-            user=SimpleNamespace(selected_organization_id=42),
+            user=SimpleNamespace(id=1, selected_organization_id=42),
         )
-    assert error.value.status_code == 403
+    assert error.value.status_code == 400
     create.assert_not_awaited()
 
 

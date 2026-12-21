@@ -1,6 +1,7 @@
 """API routes for knowledge base operations."""
 
 import uuid
+from contextlib import aclosing
 from pathlib import Path
 from typing import Annotated, Optional
 
@@ -34,12 +35,14 @@ from api.services.knowledge_base_content import (
     DocumentContentTooLargeError,
     DocumentNotEditableError,
     enqueue_document_processing,
+    is_organization_storage_key,
     read_document_content,
     update_document_content,
 )
 from api.services.model_services.policy import MPSDisabledError
 from api.services.posthog_tenant import capture_tenant_event
 from api.services.storage import storage_fs
+from api.utils.storage_keys import is_plain_filename
 
 router = APIRouter(prefix="/knowledge-base", tags=["knowledge-base"])
 
@@ -119,6 +122,8 @@ async def get_upload_url(
     if not user.selected_organization_id:
         raise HTTPException(400, "Selecciona una organización.")
     _validate_filename(request.filename)
+    if not is_plain_filename(request.filename):
+        raise HTTPException(status_code=400, detail="Invalid filename")
     try:
         # Generate unique document UUID for S3 organization
         document_uuid = str(uuid.uuid4())
@@ -210,6 +215,12 @@ async def process_document(
         raise HTTPException(
             422, "El identificador del documento no es válido."
         ) from None
+    if not is_organization_storage_key(request.s3_key, user.selected_organization_id):
+        logger.warning(
+            f"Rejected document processing for a storage key outside the "
+            f"organization: user {user.id}, org {user.selected_organization_id}"
+        )
+        raise HTTPException(status_code=400, detail="Invalid document storage key")
     filename = request.s3_key.split("/")[-1]
     _validate_filename(filename)
     if (
@@ -583,13 +594,14 @@ async def search_chunks(
             resolve_correlation=True,
         )
 
-        # Perform search
-        results = await embedding_service.search_similar_chunks(
-            query=request.query,
-            organization_id=user.selected_organization_id,
-            limit=request.limit,
-            document_uuids=request.document_uuids,
-        )
+        async with aclosing(embedding_service):
+            # Perform search
+            results = await embedding_service.search_similar_chunks(
+                query=request.query,
+                organization_id=user.selected_organization_id,
+                limit=request.limit,
+                document_uuids=request.document_uuids,
+            )
 
         # Apply similarity threshold if provided
         if request.min_similarity is not None:

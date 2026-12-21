@@ -75,15 +75,15 @@ async def test_invalid_filename_does_not_issue_partial_batch_grants(monkeypatch)
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "key",
+    "key,expected_status",
     [
-        "recordings/91/saludo01/saludo.wav",
-        "recordings/42/otro-audio/saludo.wav",
-        "recordings/42/saludo01/../saludo.wav",
+        ("recordings/91/saludo01/saludo.wav", 400),
+        ("recordings/42/otro-audio/saludo.wav", 403),
+        ("recordings/42/saludo01/../saludo.wav", 400),
     ],
 )
 async def test_recording_creation_rejects_foreign_or_forged_references_before_writes(
-    monkeypatch, key
+    monkeypatch, key, expected_status
 ):
     create = AsyncMock()
     monkeypatch.setattr(workflow_recording.db_client, "create_recording", create)
@@ -105,7 +105,7 @@ async def test_recording_creation_rejects_foreign_or_forged_references_before_wr
             ),
             user=SimpleNamespace(id=1, selected_organization_id=42),
         )
-    assert error.value.status_code == 403
+    assert error.value.status_code == expected_status
     create.assert_not_awaited()
 
 

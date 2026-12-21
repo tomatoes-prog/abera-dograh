@@ -4,6 +4,7 @@ import httpx
 import openai
 from deepgram import DeepgramClient
 from groq import Groq
+from starlette.concurrency import run_in_threadpool
 
 # try:
 #     from pyneuphonic import Neuphonic
@@ -11,6 +12,11 @@ from groq import Groq
 #     Neuphonic = None
 from api.schemas.ai_model_configuration import (
     EffectiveAIModelConfiguration,
+)
+from api.services.configuration.model_destinations import (
+    model_http_options,
+    validate_provider_origin,
+    validate_service_destinations,
 )
 from api.services.configuration.registry import (
     HOPPER_API_BASE_URL,
@@ -96,6 +102,13 @@ class UserConfigurationValidator:
         organization_id: Optional[int] = None,
         created_by: Optional[str] = None,
     ) -> APIKeyStatusResponse:
+        return await run_in_threadpool(
+            self._validate, configuration, organization_id, created_by
+        )
+
+    def _validate(
+        self, configuration, organization_id, created_by
+    ) -> APIKeyStatusResponse:
         # A managed configuration commonly repeats one service key across LLM,
         # STT, TTS, and embeddings. Validate that credential once per request.
         self._dograh_service_key_validation_cache.clear()
@@ -177,6 +190,10 @@ class UserConfigurationValidator:
 
         provider = service_config.provider
 
+        try:
+            validate_service_destinations(service_config)
+        except ValueError as exc:
+            return [{"model": service_name, "message": str(exc)}]
         for url_field in ("base_url", "endpoint"):
             url = getattr(service_config, url_field, None)
             if url:
@@ -185,6 +202,12 @@ class UserConfigurationValidator:
                         url,
                         field_name=url_field,
                     )
+                    role = (
+                        "llm"
+                        if service_name.startswith("llm_fallback_")
+                        else service_name
+                    )
+                    validate_provider_origin(url, provider, role=role)
                 except ValueError as e:
                     return [{"model": service_name, "message": str(e)}]
 
@@ -347,13 +370,14 @@ class UserConfigurationValidator:
         self, model: str, api_key: str, service_config: Optional[ServiceConfig] = None
     ) -> bool:
         provider_name = _OPENAI_COMPATIBLE_PROVIDER_NAMES.get(model, "OpenAI")
-        client_kwargs: dict[str, str] = {"api_key": api_key}
+        client_kwargs = {"api_key": api_key}
         base_url = (
             getattr(service_config, "base_url", None) if service_config else None
         ) or _OPENAI_COMPATIBLE_PROVIDER_BASE_URLS.get(model)
         if base_url:
             client_kwargs["base_url"] = base_url
-        client = openai.OpenAI(**client_kwargs)
+        options = model_http_options(base_url, probe=True)
+        client = openai.OpenAI(**client_kwargs, **options)
         try:
             client.models.list()
             return True
@@ -361,7 +385,7 @@ class UserConfigurationValidator:
             if base_url and "openai.com" not in base_url:
                 raise ValueError(
                     f"Invalid {provider_name} API key. The key was rejected by the API at "
-                    f"{base_url}. "
+                    "the configured endpoint. "
                     "Please check that your API key is correct and has not been revoked."
                 )
             raise ValueError(
@@ -372,7 +396,7 @@ class UserConfigurationValidator:
         except openai.APIConnectionError:
             if base_url:
                 raise ValueError(
-                    f"Could not connect to the OpenAI-compatible API at {base_url}. "
+                    "Could not connect to the OpenAI-compatible API at the configured endpoint. "
                     "Please verify that the base_url is correct and reachable, and try again."
                 )
             raise ValueError(
@@ -382,7 +406,7 @@ class UserConfigurationValidator:
         except openai.APIError:
             if base_url:
                 raise ValueError(
-                    f"The OpenAI-compatible API at {base_url} returned an error while "
+                    "The OpenAI-compatible API at the configured endpoint returned an error while "
                     "validating the API key. Please verify that the base_url is correct, "
                     "the service is available, and the API key is valid."
                 )
@@ -394,13 +418,17 @@ class UserConfigurationValidator:
             if base_url:
                 raise ValueError(
                     f"Failed to validate the {provider_name} API key using the API at "
-                    f"{base_url}. "
+                    "the configured endpoint. "
                     "Please verify that the base_url is correct and reachable, and that the "
                     "API key is valid."
                 )
             raise ValueError(
                 f"Failed to validate the {provider_name} API key. Please try again later."
             )
+
+        finally:
+            if options:
+                options["http_client"].close()
 
     def _check_deepgram_api_key(self, model: str, api_key: str) -> bool:
         try:

@@ -20,6 +20,7 @@ from api.enums import (
     WorkflowRunMode,
     WorkflowStatus,
 )
+from api.errors import BlockedOutboundDestination
 from api.errors.abera import AgentLimitExceeded
 from api.mcp_server.ts_bridge import TsBridgeError
 from api.schemas.prompt_preview import (
@@ -59,6 +60,10 @@ from api.services.workflow.configuration_policy import (
     ExternalPBXConfigurationDisabledError,
     WorkflowConfigurationNotFoundError,
     apply_external_pbx_mapping_policy,
+)
+from api.services.workflow.destinations import (
+    WorkflowDestinationError,
+    validate_workflow_destinations,
 )
 from api.services.workflow.dto import ReactFlowDTO, sanitize_workflow_definition
 from api.services.workflow.duplicate import duplicate_workflow
@@ -100,6 +105,7 @@ from api.utils.recording_artifacts import (
     get_recording_storage_key,
     has_recording_track,
 )
+from api.utils.url_security import hosted
 
 router = APIRouter(prefix="/workflow")
 
@@ -197,6 +203,7 @@ async def _validate_workflow_definition(
 
     # ----------- Jinja Template Syntax Check ------------
     errors.extend(validate_workflow_jinja_templates(workflow_definition))
+    errors.extend(await validate_workflow_destinations(workflow_definition))
 
     errors.extend(
         await validate_workflow_tool_name_collisions(
@@ -549,6 +556,9 @@ async def create_workflow(
     transition_errors = _transition_tool_name_validation_errors(workflow_definition)
     if transition_errors:
         raise _validation_errors_http_exception(transition_errors)
+    destination_errors = await validate_workflow_destinations(workflow_definition)
+    if destination_errors:
+        raise _validation_errors_http_exception(destination_errors)
     tool_name_errors = await validate_workflow_tool_name_collisions(
         workflow_definition,
         user.selected_organization_id,
@@ -650,6 +660,9 @@ async def create_workflow_from_template(
             workflow_data.get("workflow_definition", {})
         )
 
+        destination_errors = await validate_workflow_destinations(workflow_def)
+        if destination_errors:
+            raise _validation_errors_http_exception(destination_errors)
         trigger_paths = extract_trigger_paths(workflow_def) if workflow_def else []
         if trigger_paths:
             try:
@@ -1248,6 +1261,17 @@ async def update_workflow_status(
     Returns:
         The updated workflow
     """
+    if hosted() and request.status == "active":
+        existing = await db_client.get_workflow(
+            workflow_id, organization_id=user.selected_organization_id
+        )
+        if not existing:
+            raise HTTPException(404, "Workflow not found")
+        errors = await validate_workflow_destinations(
+            existing.released_definition.workflow_json
+        )
+        if errors:
+            raise _validation_errors_http_exception(errors)
     try:
         workflow = await db_client.update_workflow_status(
             workflow_id=workflow_id,
@@ -1394,6 +1418,10 @@ async def update_workflow(
                     existing_def,
                 )
 
+        destination_errors = await validate_workflow_destinations(workflow_definition)
+        if destination_errors:
+            raise _validation_errors_http_exception(destination_errors, status_code=409)
+
         # exclude_unset keeps stored configs sparse: keys the request didn't
         # send stay absent so runtime defaults keep applying to them.
         workflow_configurations = (
@@ -1493,6 +1521,8 @@ async def update_workflow(
         }
     except HTTPException:
         raise
+    except BlockedOutboundDestination as exc:
+        raise HTTPException(422, str(exc)) from exc
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -1542,6 +1572,8 @@ async def duplicate_workflow_endpoint(
         }
     except AgentLimitExceeded:
         raise
+    except WorkflowDestinationError as e:
+        raise _validation_errors_http_exception(e.errors) from e
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
     except Exception as e:
@@ -1680,7 +1712,7 @@ async def get_workflow_run(
         "logs": run.logs,
         "annotations": run.annotations,
     }
-    return redact_run(payload, context)
+    return await redact_run(payload, context)
 
 
 class WorkflowRunsResponse(BaseModel):
@@ -1749,7 +1781,7 @@ async def get_workflow_runs(
     total_pages = (total_count + limit - 1) // limit
 
     return WorkflowRunsResponse(
-        runs=redact_runs(runs, context),
+        runs=await redact_runs(runs, context),
         total_count=total_count,
         page=page,
         limit=limit,
@@ -1840,6 +1872,9 @@ async def duplicate_workflow_template(
     # Regenerate trigger UUIDs to avoid conflicts with existing triggers
     workflow_def = regenerate_trigger_uuids(template.template_json)
 
+    destination_errors = await validate_workflow_destinations(workflow_def)
+    if destination_errors:
+        raise _validation_errors_http_exception(destination_errors)
     trigger_paths = extract_trigger_paths(workflow_def) if workflow_def else []
     if trigger_paths:
         try:

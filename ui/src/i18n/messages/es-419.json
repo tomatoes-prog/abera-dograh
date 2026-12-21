@@ -777,7 +777,6 @@
     "m2bb7b7800b4d": "Conecta cuentas de proveedores con sus credenciales y úsalas en tus ",
     "m91ee1ca6dc26": "Conecta cuentas de proveedores como OpenAI, Google Gemini o ElevenLabs con sus API keys y reutilízalas en tus configuraciones de modelos.",
     "m210e628dc1cb": "Conecta cuentas de proveedores como OpenAI, Google Gemini o ElevenLabs con sus API keys y úsalas en tus ",
-    "m857bd0e9ba64": "Conecta tu proyecto de Langfuse para recibir el detalle de las llamadas.",
     "mc453dbae4251": "Conecta tu operador SIP para hacer llamadas",
     "m2010b6ed9827": "Conecta tu instalación autohospedada a los modelos de voz de Dograh. Empieza con tu correo electrónico.",
     "m22965568d22a": "Conectado",
@@ -1761,7 +1760,6 @@
     "ma870408fe82e": "Usar como predeterminada",
     "mec8c43572a79": "Copia tu API key ahora. No podrás verla de nuevo.",
     "mdc56663d2635": "Copia tu clave de servicio ahora. No podrás verla de nuevo.",
-    "m867be426a974": "Permitir ver los registros públicamente",
     "m45a7ffd8dd4a": "Malasio",
     "m03f8c1273e3d": "Masculina",
     "mcfb02d5589b8": "Administra las API keys con acceso a esta instalación de Dograh.",
@@ -1981,7 +1979,6 @@
     "m0b871a3b5172": "Números en los que esta configuración recibe llamadas.",
     "m62a6da8735c1": "Objeto",
     "mca7981b46ecf": "Desactivado",
-    "m5eab70fd07df": "Si activas esta opción, cualquier persona con el enlace verá los registros sin iniciar sesión en Langfuse. Incluyen transcripciones, instrucciones y datos de herramientas. Actívala solo para compartirlos fuera de tu proyecto.",
     "mb5658fc8edda": "En esta página",
     "meb743374800e": "Espera un momento mientras encuentro al equipo indicado.",
     "me99e025f03d2": "Un solo modelo escucha y responde con voz.",
@@ -3618,6 +3615,8 @@
     "mbebd4563f586": "Compra pendiente",
     "mec0dbcfeeafc": "Alquiler {value0}",
     "m85d236da5b3f": "Comprado · {value0} créditos/mes",
-    "mc67941a4f76a": "Comprado"
+    "mc67941a4f76a": "Comprado",
+    "mc4935944232c": "Conecta el proyecto de Langfuse de tu organización para ver los trazados de las ejecuciones nuevas. Abrir un trazado requiere acceso a ese proyecto.",
+    "m484f32b2eb02": "No se pudieron cargar las credenciales de telemetría."
   }
 }

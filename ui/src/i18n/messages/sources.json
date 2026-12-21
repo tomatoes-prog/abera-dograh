@@ -776,7 +776,6 @@
   "Connect provider accounts with their credentials, then use them in your ": "m2bb7b7800b4d",
   "Connect provider accounts, like OpenAI, Google Gemini, ElevenLabs using API Keys, then reuse it in your model configurations.": "m91ee1ca6dc26",
   "Connect provider accounts, like OpenAI, Google Gemini, ElevenLabs using API Keys, then use them in your ": "m210e628dc1cb",
-  "Connect your Langfuse project to receive call tracing data.": "m857bd0e9ba64",
   "Connect your SIP carrier for outbound calls": "mc453dbae4251",
   "Connect your self-hosted installation to Dograh’s voice models. Start with your email.": "m2010b6ed9827",
   "Connected": "m22965568d22a",
@@ -1760,7 +1759,6 @@
   "Make org default": "ma870408fe82e",
   "Make sure to copy your API key now. You won't be able to see it again!": "mec8c43572a79",
   "Make sure to copy your service key now. You won't be able to see it again!": "mdc56663d2635",
-  "Make traces publicly viewable": "m867be426a974",
   "Malaysian": "m45a7ffd8dd4a",
   "Male": "m03f8c1273e3d",
   "Manage API keys for accessing this Dograh installation.": "mcfb02d5589b8",
@@ -1980,7 +1978,6 @@
   "Numbers this configuration answers calls on.": "m0b871a3b5172",
   "Object": "m62a6da8735c1",
   "Off": "mca7981b46ecf",
-  "Off by default. When on, anyone holding a trace URL can open it without logging in to Langfuse — including the full call transcript, prompts and tool payloads. Turn it on only if you intend to share trace links outside your Langfuse project.": "m5eab70fd07df",
   "On this page": "mb5658fc8edda",
   "One moment while I find the right team.": "meb743374800e",
   "One speech-to-speech model listens and replies.": "me99e025f03d2",
@@ -3617,5 +3614,7 @@
   "Purchase pending": "mbebd4563f586",
   "Rental {value0}": "mec0dbcfeeafc",
   "Bought · {value0} credits/mo": "m85d236da5b3f",
-  "Bought": "mc67941a4f76a"
+  "Bought": "mc67941a4f76a",
+  "Connect your organization's Langfuse project to view traces for new runs. Opening a trace requires access to that project.": "mc4935944232c",
+  "Failed to load telemetry credentials": "m484f32b2eb02"
 }

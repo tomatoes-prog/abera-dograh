@@ -17,6 +17,7 @@ from api.services.storage import storage_fs
 from api.tasks.arq import enqueue_job
 from api.tasks.function_names import FunctionNames
 from api.tasks.knowledge_base_processing import MAX_FILE_SIZE_BYTES
+from api.utils import storage_keys
 
 EDITABLE_EXTENSIONS = (".txt", ".md")
 
@@ -38,6 +39,13 @@ class DocumentContentTooLargeError(Exception):
     """The new content exceeds the document size limit."""
 
 
+def is_organization_storage_key(s3_key: str, organization_id: int) -> bool:
+    """Whether a storage key lies inside the organization's knowledge base prefix."""
+    return storage_keys.is_organization_storage_key(
+        s3_key, organization_id, storage_keys.KNOWLEDGE_BASE_PREFIX
+    )
+
+
 def is_editable_document(filename: str) -> bool:
     return filename.lower().endswith(EDITABLE_EXTENSIONS)
 
@@ -49,6 +57,10 @@ def _editable_storage_key(document: KnowledgeBaseDocumentModel) -> str:
     if not s3_key:
         raise DocumentNotEditableError(
             "The original file for this document is missing."
+        )
+    if not is_organization_storage_key(s3_key, document.organization_id):
+        raise DocumentNotEditableError(
+            "The original file for this document is unavailable."
         )
     return s3_key
 
