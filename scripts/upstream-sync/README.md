@@ -103,7 +103,8 @@ scripts/upstream-sync/run-sync.sh --no-push
 ```
 
 Variables útiles: `SYNC_BRANCH`, `SYNC_TIMEOUT_SECONDS` (def. 10800 = 3 h),
-`SYNC_STATE_DIR`, `SYNC_MUSE_BIN`, `SYNC_PR_NUMBER` (def. 6),
+`SYNC_STATE_DIR`, `SYNC_MUSE_BIN`, `SYNC_MUSE_MODEL` (def. `muse-ember-1.1`,
+fijado explícito con `--model`), `SYNC_PR_NUMBER` (def. 6),
 `SYNC_TELEGRAM_ENV`.
 
 ## Tarea diaria (Windows)

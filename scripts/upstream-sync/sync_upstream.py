@@ -47,6 +47,7 @@ def default_repo() -> Path:
 
 
 SCHEMA_FILE = SCRIPT_DIR / "result.schema.json"
+DEFAULT_MUSE_MODEL = "muse-ember-1.1"
 
 # Untracked local artifacts that never block a run.
 IGNORE_UNTRACKED_PREFIXES = (
@@ -443,6 +444,25 @@ def parse_muse_result(stdout_text: str) -> dict:
     return candidates[-1]
 
 
+def muse_exec_args(
+    muse_bin: str, prompt_path: Path, repo: Path, model: str
+) -> list[str]:
+    return [
+        muse_bin,
+        "exec",
+        "--prompt-file",
+        str(prompt_path),
+        "--workspace",
+        str(repo),
+        "--output-schema",
+        str(SCHEMA_FILE),
+        "--model",
+        model,
+        "--disable-request-user-input",
+        "--yolo",
+    ]
+
+
 def run_muse(
     runner: Runner,
     *,
@@ -463,18 +483,8 @@ def run_muse(
     prompt_text = render_prompt(target_branch, from_sha, to_sha, commits, resume=resume)
     rendered = log_file.parent / "prompt-rendered.md"
     rendered.write_text(prompt_text, encoding="utf-8")
-    args = [
-        muse_bin,
-        "exec",
-        "--prompt-file",
-        str(rendered),
-        "--workspace",
-        str(runner.repo),
-        "--output-schema",
-        str(SCHEMA_FILE),
-        "--disable-request-user-input",
-        "--yolo",
-    ]
+    model = env("SYNC_MUSE_MODEL", DEFAULT_MUSE_MODEL)
+    args = muse_exec_args(muse_bin, rendered, runner.repo, model)
     log_line(f"Invocando Muse headless (timeout {timeout_seconds}s)...")
     # Stream output straight to the log file so a human can tail it live
     # during the (often hour-long) session instead of seeing nothing.

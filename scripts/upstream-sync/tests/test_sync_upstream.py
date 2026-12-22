@@ -462,6 +462,12 @@ class PureHelperTests(unittest.TestCase):
             text.index("Qué necesito que decidas"), text.index("Detalle técnico")
         )
 
+    def test_muse_exec_args_pin_ember_model(self) -> None:
+        args = sync.muse_exec_args(
+            "muse", Path("prompt.md"), Path("/repo"), sync.DEFAULT_MUSE_MODEL
+        )
+        self.assertEqual(args[args.index("--model") + 1], "muse-ember-1.1")
+
     def test_split_message_respects_limit(self) -> None:
         text = "\n".join(f"linea {i} " + "x" * 50 for i in range(300))
         chunks = sync.split_message(text)
