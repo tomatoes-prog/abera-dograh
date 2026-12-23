@@ -20,16 +20,24 @@ from api.schemas.workflow_recording import (
     RecordingUploadResponseSchema,
 )
 from api.sdk_expose import sdk_expose
-from api.services.auth.depends import get_user
+from api.services.authz.context import require
+from api.services.authz.permissions import Perm
+from api.services.content_access import record_access
+from api.services.direct_uploads import create_upload_form
 from api.services.model_services.transcription import transcribe_uploaded_audio
+from api.services.pipecat.recording_audio_cache import invalidate_recording_cache
 from api.services.storage import storage_fs
+from api.utils.storage_keys import is_organization_recording_key, is_plain_filename
 
 router = APIRouter(prefix="/workflow-recordings", tags=["workflow-recordings"])
 
 
 def _validate_audio_filename(filename: str) -> None:
     if (
-        not filename or len(filename) > 500 or "/" in filename or "\\" in filename
+        not filename
+        or len(filename) > 500
+        or "/" in filename
+        or "\\" in filename
         or any(ord(character) < 32 for character in filename)
     ):
         raise HTTPException(422, "Usa un nombre de archivo de audio sin rutas.")
@@ -69,71 +77,39 @@ def _build_response(rec) -> RecordingResponseSchema:
 @router.post(
     "/upload-url",
     response_model=BatchRecordingUploadResponseSchema,
-    summary="Get presigned URLs for recording uploads",
+    summary="Get signed POST forms for recording uploads",
 )
 async def get_upload_urls(
     request: BatchRecordingUploadRequestSchema,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
-    """Generate presigned PUT URLs for uploading one or more audio recordings."""
+    """Return one signed POST form per file, in request order."""
     if not user.selected_organization_id:
         raise HTTPException(400, "Selecciona una organización.")
+    if not all(is_plain_filename(fd.filename) for fd in request.files):
+        raise HTTPException(status_code=400, detail="Nombre de archivo no válido.")
     # Validate the whole batch before issuing any upload grants.
     for descriptor in request.files:
         _validate_audio_filename(descriptor.filename)
-    try:
-        items = []
-        for fd in request.files:
-            recording_id = await _generate_unique_recording_id(
-                user.selected_organization_id
-            )
 
-            storage_key = (
-                f"recordings/{user.selected_organization_id}"
-                f"/{recording_id}"
-                f"/{fd.filename}"
-            )
-
-            from api.constants import DEPLOYMENT_MODE
-
-            if DEPLOYMENT_MODE == "abera":
-                from api.services.abera.storage_upload import create_upload_url
-
-                upload_url = await create_upload_url(storage_key, fd.file_size, fd.mime_type)
-            else:
-                upload_url = await storage_fs.aget_presigned_put_url(
-                    file_path=storage_key, expiration=1800,
-                    content_type=fd.mime_type, max_size=fd.file_size,
-                )
-
-            if not upload_url:
-                raise HTTPException(
-                    status_code=500,
-                    detail=f"Failed to generate presigned upload URL for {fd.filename}",
-                )
-
-            items.append(
-                RecordingUploadResponseSchema(
-                    upload_url=upload_url,
-                    recording_id=recording_id,
-                    storage_key=storage_key,
-                )
-            )
-
-        logger.info(
-            f"Generated {len(items)} recording upload URL(s), "
-            f"org {user.selected_organization_id}"
+    org_id = user.selected_organization_id
+    items = []
+    for fd in request.files:
+        recording_id = await _generate_unique_recording_id(org_id)
+        storage_key = f"recordings/{org_id}/{recording_id}/{fd.filename}"
+        form = await create_upload_form(
+            storage_fs,
+            organization_id=org_id,
+            key=storage_key,
+            content_type=fd.mime_type,
+            file_size=fd.file_size,
         )
-
-        return BatchRecordingUploadResponseSchema(items=items)
-
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.error(f"Error generating recording upload URLs: {exc}")
-        raise HTTPException(
-            status_code=500, detail="Failed to generate upload URLs"
-        ) from exc
+        items.append(
+            RecordingUploadResponseSchema(
+                **form.model_dump(), recording_id=recording_id, storage_key=storage_key
+            )
+        )
+    return BatchRecordingUploadResponseSchema(items=items)
 
 
 @router.post(
@@ -143,18 +119,37 @@ async def get_upload_urls(
 )
 async def create_recordings(
     request: BatchRecordingCreateRequestSchema,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
     """Create one or more recording records after audio files have been uploaded."""
     if not user.selected_organization_id:
         raise HTTPException(400, "Selecciona una organización.")
-    # A recording must never reference an object in another tenant's prefix.
+    # The key comes back from the client, so it must still be the caller's own.
+    if not all(
+        is_organization_recording_key(
+            rec.storage_key,
+            user.selected_organization_id,
+            initial_recording_id=rec.recording_id,
+        )
+        for rec in request.recordings
+    ):
+        logger.warning(
+            f"Rejected recording with mismatched storage key: "
+            f"user {user.id}, org {user.selected_organization_id}"
+        )
+        raise HTTPException(status_code=400, detail="Invalid recording storage key")
+    # A recording must never reference an object granted for another recording.
     for rec_req in request.recordings:
         filename = rec_req.storage_key.split("/")[-1]
         _validate_audio_filename(filename)
-        expected_key = f"recordings/{user.selected_organization_id}/{rec_req.recording_id}/{filename}"
-        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", rec_req.recording_id) or rec_req.storage_key != expected_key:
+        key_parts = rec_req.storage_key.split("/")
+        key_belongs = len(key_parts) == 4 and key_parts[2] == rec_req.recording_id
+        if (
+            not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", rec_req.recording_id)
+            or not key_belongs
+        ):
             raise HTTPException(403, "El audio no pertenece a esta organización.")
+    committed = False
     try:
         backend = StorageBackend.get_current_backend()
         results = []
@@ -172,6 +167,7 @@ async def create_recordings(
                 tts_voice_id=rec_req.tts_voice_id,
                 metadata=rec_req.metadata,
             )
+            committed = True
             results.append(_build_response(recording))
 
         logger.info(
@@ -187,6 +183,11 @@ async def create_recordings(
         raise HTTPException(
             status_code=500, detail="Failed to create recordings"
         ) from exc
+    finally:
+        # Each DB call commits independently. Invalidate once even if a later
+        # row or response conversion fails after earlier rows were committed.
+        if committed:
+            await invalidate_recording_cache(user.selected_organization_id)
 
 
 @router.get(
@@ -211,7 +212,7 @@ async def list_recordings(
     tts_voice_id: Annotated[
         Optional[str], Query(description="Filter by TTS voice ID")
     ] = None,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_READ)),
 ):
     """List recordings for the organization, optionally filtered."""
     try:
@@ -223,11 +224,14 @@ async def list_recordings(
             tts_voice_id=tts_voice_id,
         )
 
+        await record_access(user, "recording", [r.id for r in recordings])
         return RecordingListResponseSchema(
             recordings=[_build_response(r) for r in recordings],
             total=len(recordings),
         )
 
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.error(f"Error listing recordings: {exc}")
         raise HTTPException(
@@ -241,7 +245,7 @@ async def list_recordings(
 )
 async def delete_recording(
     recording_id: str,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
     """Soft delete a recording."""
     try:
@@ -253,6 +257,7 @@ async def delete_recording(
         if not success:
             raise HTTPException(status_code=404, detail="Recording not found")
 
+        await invalidate_recording_cache(user.selected_organization_id)
         logger.info(
             f"Deleted recording {recording_id}, org {user.selected_organization_id}"
         )
@@ -276,7 +281,7 @@ async def delete_recording(
 async def update_recording(
     id: int,
     request: RecordingUpdateRequestSchema,
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
     """Update the recording_id (descriptive name) of a recording."""
     try:
@@ -302,8 +307,7 @@ async def update_recording(
                 detail=f"Recording ID '{new_id}' is already in use",
             )
 
-        old_id = existing.recording_id
-
+        # The recording and all workflow references commit together.
         recording = await db_client.update_recording_id(
             id=id,
             new_recording_id=new_id,
@@ -313,18 +317,7 @@ async def update_recording(
         if not recording:
             raise HTTPException(status_code=404, detail="Recording not found")
 
-        # Replace old recording ID in all non-legacy workflow definitions
-        updated = await db_client.replace_recording_id_in_workflows(
-            old_id=old_id,
-            new_id=new_id,
-            organization_id=user.selected_organization_id,
-        )
-        if updated:
-            logger.info(
-                f"Updated {updated} workflow definition(s) with new recording ID "
-                f"'{old_id}' -> '{new_id}'"
-            )
-
+        await invalidate_recording_cache(user.selected_organization_id)
         return _build_response(recording)
 
     except HTTPException:
@@ -343,14 +336,15 @@ async def update_recording(
 async def transcribe_audio(
     file: UploadFile = File(...),
     language: str = Form("es"),
-    user=Depends(get_user),
+    user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
     """Transcribe a file directly with the organization's configured provider."""
     try:
         if not user.selected_organization_id:
             raise HTTPException(400, "Selecciona una organización.")
         return await transcribe_uploaded_audio(
-            file=file, language=language,
+            file=file,
+            language=language,
             organization_id=user.selected_organization_id,
         )
     except HTTPException:
@@ -358,5 +352,6 @@ async def transcribe_audio(
     except Exception as exc:
         logger.error("Failed to transcribe audio: {}", type(exc).__name__)
         raise HTTPException(
-            status_code=502, detail="El proveedor no pudo transcribir el audio. Inténtalo de nuevo."
+            status_code=502,
+            detail="El proveedor no pudo transcribir el audio. Inténtalo de nuevo.",
         ) from exc

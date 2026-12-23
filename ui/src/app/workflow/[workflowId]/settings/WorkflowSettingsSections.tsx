@@ -27,6 +27,7 @@ import { useUnsavedChanges, useUnsavedChangesContext } from "@/context/UnsavedCh
 import { useAudioPlayback } from "@/hooks/useAudioPlayback";
 import { useCopy } from "@/i18n/LocaleProvider";
 import { copyTextToClipboard } from "@/lib/clipboard";
+import { MAX_UPLOAD_BYTES, uploadLimitLabel, uploadToStorage } from "@/lib/directUpload";
 import logger from "@/lib/logger";
 import {
     type AmbientNoiseConfiguration,
@@ -52,6 +53,7 @@ import {
     normalizeCallDispositions,
     validateCallDispositionRows,
 } from "./components/CallDispositionEditor";
+import { PromptCachingSection } from "./components/PromptCachingSection";
 
 
 // ---------------------------------------------------------------------------
@@ -64,6 +66,7 @@ const PUBLISH_WORKFLOW_REMINDER = "Publish the agent to apply the changes.";
 const NAV_ITEMS = [
     { id: "general", label: "General", icon: Settings },
     { id: "models", label: "Model Configuration", icon: Brain },
+    { id: "prompt-caching", label: "Prompt Caching", icon: Brain },
     { id: "variables", label: "Template Variables", icon: Variable },
     { id: "dictionary", label: "Dictionary", icon: BookA },
     { id: "voicemail", label: "Voicemail & Screening", icon: PhoneOff },
@@ -230,8 +233,6 @@ function ReportSection({ workflowId }: { workflowId: number }) {
 // Section: General
 // ---------------------------------------------------------------------------
 
-const MAX_AMBIENT_NOISE_FILE_SIZE = 10 * 1024 * 1024; // 10MB
-
 function GeneralSection({
     workflowConfigurations,
     defaultCallDispositions,
@@ -335,8 +336,8 @@ function GeneralSection({
     useUnsavedChanges("general", isDirty);
 
     const handleAmbientFileUpload = async (file: File) => {
-        if (file.size > MAX_AMBIENT_NOISE_FILE_SIZE) {
-            setAudioUploadError(`File too large (${(file.size / (1024 * 1024)).toFixed(1)}MB). Maximum is 10MB.`);
+        if (file.size > MAX_UPLOAD_BYTES.ambientNoise) {
+            setAudioUploadError(`File too large (${(file.size / (1024 * 1024)).toFixed(1)} MiB). Maximum is ${uploadLimitLabel('ambientNoise')}.`);
             return;
         }
 
@@ -344,7 +345,7 @@ function GeneralSection({
         setAudioUploadError(null);
 
         try {
-            // 1. Get presigned upload URL
+            // 1. Get signed upload form
             const res = await getAmbientNoiseUploadUrlApiV1WorkflowAmbientNoiseUploadUrlPost({
                 body: {
                     workflow_id: Number(workflowId),
@@ -361,14 +362,7 @@ function GeneralSection({
             const data = res.data;
 
             // 2. Upload file to storage
-            const uploadRes = await fetch(data.upload_url, {
-                method: "PUT",
-                body: file,
-                headers: { "Content-Type": file.type || "audio/wav" },
-            });
-            if (!uploadRes.ok) {
-                throw new Error("File upload failed");
-            }
+            await uploadToStorage(data, file);
 
             // 3. Update config with storage reference
             setAmbientNoiseConfig((prev) => ({
@@ -652,13 +646,13 @@ function GeneralSection({
                             <SelectContent>
                                 {TURN_START_STRATEGY_OPTIONS.map((option) => (
                                     <SelectItem key={option.value} value={option.value}>
-                                        {option.label}
+                                        {copy(option.label)}
                                     </SelectItem>
                                 ))}
                             </SelectContent>
                         </Select>
                         <p className="text-xs text-muted-foreground">
-                            {selectedTurnStartStrategy?.description}
+                            {selectedTurnStartStrategy && copy(selectedTurnStartStrategy.description)}
                         </p>
                     </div>
                     {turnStartStrategy === "min_words" && (
@@ -1253,7 +1247,7 @@ function VoicemailSection({
                                     />
                                     <Label htmlFor="voicemail-use-workflow-llm">{copy("Use Workflow LLM")}</Label>
                                     <Label className="ml-2 text-xs text-muted-foreground">
-                                        {copy("Use the LLM configured in your account settings.")}</Label>
+                                        {copy("Use the LLM configured for this workflow.")}</Label>
                                 </div>
 
                                 {!useWorkflowLlm && (
@@ -1371,6 +1365,14 @@ export type WorkflowSettingsSectionsProps = WorkflowSettingsState & {
     workflowUuid?: string | null;
     /** Section ids to leave out. */
     hide?: string[];
+    /**
+     * The forms that copy the saved settings when they mount are mounted again
+     * when the number for their section changes, to take settings that were
+     * saved elsewhere. Two forms are never mounted again: the model form reads
+     * the settings from props, and the variables form copies the template
+     * variables, which a reload does not change.
+     */
+    formKey?: (section: string) => number;
 };
 
 export function WorkflowSettingsSections({
@@ -1378,6 +1380,7 @@ export function WorkflowSettingsSections({
     workflowName,
     workflowUuid,
     hide = [],
+    formKey,
     workflowConfigurations,
     defaultCallDispositions,
     defaultAnswerClassifierPrompt,
@@ -1400,6 +1403,7 @@ export function WorkflowSettingsSections({
     );
     const [activeSection, setActiveSection] = useState(navItems[0]?.id ?? "general");
     const show = (id: string) => !hide.includes(id);
+    const keyOf = (section: string) => `${section}:${formKey?.(section) ?? 0}`;
     const resolved = workflowConfigurations
         ? resolveWorkflowConfigurations(workflowConfigurations)
         : null;
@@ -1436,6 +1440,7 @@ export function WorkflowSettingsSections({
                         <>
                             {show("general") && (
                                 <GeneralSection
+                                    key={keyOf("general")}
                                     workflowConfigurations={resolved}
                                     defaultCallDispositions={defaultCallDispositions}
                                     workflowName={workflowName}
@@ -1459,10 +1464,12 @@ export function WorkflowSettingsSections({
                                 />
                             )}
 
-                            {show("dictionary") && <DictionarySection dictionary={dictionary} onSave={saveDictionary} />}
+                            {show("dictionary") && <DictionarySection key={keyOf("dictionary")} dictionary={dictionary} onSave={saveDictionary} />}
+                            {show("prompt-caching") && <PromptCachingSection key={keyOf("prompt-caching")} workflowConfigurations={resolved} onSave={value => saveWorkflowConfigurations(value, workflowName)} />}
 
                             {show("voicemail") && (
                                 <VoicemailSection
+                                    key={keyOf("voicemail")}
                                     defaultAnswerClassifierPrompt={defaultAnswerClassifierPrompt}
                                     workflowConfigurations={resolved}
                                     workflowName={workflowName}

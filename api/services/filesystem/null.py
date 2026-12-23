@@ -1,6 +1,6 @@
 from typing import Any, Dict, NoReturn, Optional
 
-from .base import AsyncReadable, BaseFileSystem
+from .base import AsyncReadable, BaseFileSystem, PresignedPost
 
 
 class NullFileSystem(BaseFileSystem):
@@ -34,16 +34,14 @@ class NullFileSystem(BaseFileSystem):
     async def aget_file_metadata(self, file_path: str) -> Optional[Dict[str, Any]]:
         self._fail("aget_file_metadata")
 
-    async def aget_presigned_put_url(
-        self,
-        file_path: str,
-        expiration: int = 900,
-        content_type: str = "text/csv",
-        max_size: int = 10_485_760,
-    ) -> Optional[str]:
-        self._fail("aget_presigned_put_url")
+    async def aget_presigned_post(
+        self, *, file_path: str, content_type: str, max_size: int, expiration: int
+    ) -> PresignedPost:
+        self._fail("aget_presigned_post")
 
-    async def adownload_file(self, source_path: str, local_path: str, *, max_size: int | None = None) -> bool:
+    async def adownload_file(
+        self, source_path: str, local_path: str, *, max_size: int | None = None
+    ) -> bool:
         self._fail("adownload_file")
 
     async def acopy_file(self, source_path: str, destination_path: str) -> bool:

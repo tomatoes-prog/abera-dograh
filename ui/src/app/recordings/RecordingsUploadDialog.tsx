@@ -29,14 +29,13 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import { LANGUAGE_DISPLAY_NAMES } from "@/constants/languages";
 import { useCopy } from "@/i18n/LocaleProvider";
+import { MAX_UPLOAD_BYTES, uploadToStorage } from "@/lib/directUpload";
 
 interface RecordingsUploadDialogProps {
     open: boolean;
     onOpenChange: (open: boolean) => void;
     onUploadComplete?: () => void;
 }
-
-const MAX_FILE_SIZE = 5 * 1024 * 1024; // 5MB
 
 interface PendingFile {
     id: string;
@@ -138,7 +137,7 @@ export const RecordingsUploadDialog = ({
     const addPendingFiles = (files: File[]) => {
         const valid: PendingFile[] = [];
         for (const file of files) {
-            if (file.size > MAX_FILE_SIZE) {
+            if (file.size > MAX_UPLOAD_BYTES.recording) {
                 setError(copy("{value0} ({value1}MB) exceeds 5MB limit - skipped.", {value0: file.name, value1: (file.size / (1024 * 1024)).toFixed(1)}));
                 continue;
             }
@@ -180,7 +179,7 @@ export const RecordingsUploadDialog = ({
                 stopRecordingTimer();
 
                 const blob = new Blob(audioChunksRef.current, { type: mediaRecorder.mimeType });
-                if (blob.size > MAX_FILE_SIZE) {
+                if (blob.size > MAX_UPLOAD_BYTES.recording) {
                     setError(copy("Recording ({value0}MB) exceeds the maximum allowed size of 5MB.", {value0: (blob.size / (1024 * 1024)).toFixed(1)}));
                     resetRecordingState();
                     return;
@@ -235,17 +234,7 @@ export const RecordingsUploadDialog = ({
             const items = uploadUrlResponse.data.items;
 
             await Promise.all(
-                items.map(async (item: RecordingUploadResponseSchema, idx: number) => {
-                    const file = ready[idx].file;
-                    const uploadResponse = await fetch(item.upload_url, {
-                        method: "PUT",
-                        body: file,
-                        headers: { "Content-Type": file.type || "audio/wav" },
-                    });
-                    if (!uploadResponse.ok) {
-                        throw new Error(`File upload failed for ${file.name}`);
-                    }
-                })
+                items.map((item, idx) => uploadToStorage(item, ready[idx].file))
             );
 
             await createRecordingsApiV1WorkflowRecordingsPost({
@@ -387,7 +376,7 @@ export const RecordingsUploadDialog = ({
                                 <div key={pf.id} className="rounded-md border p-2 space-y-1.5 bg-muted/10">
                                     <div className="flex items-center gap-2">
                                         <code className="text-xs bg-muted px-1.5 py-0.5 rounded font-mono truncate flex-1">
-                                            {pf.file.name} ({(pf.file.size / (1024 * 1024)).toFixed(1)}MB)
+                                            {pf.file.name} ({(pf.file.size / (1024 * 1024)).toFixed(1)} MiB)
                                         </code>
                                         {pf.isTranscribing && (
                                             <Loader2 className="w-3.5 h-3.5 animate-spin text-muted-foreground shrink-0" />

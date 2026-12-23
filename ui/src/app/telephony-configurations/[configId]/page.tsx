@@ -9,6 +9,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  ShoppingCart,
   Star,
   Trash2,
 } from "lucide-react";
@@ -30,8 +31,11 @@ import type {
   PhoneNumberResponse,
   TelephonyConfigurationDetail,
 } from "@/client/types.gen";
+import { PageShell } from "@/components/layout/PageShell";
+import { BuyPhoneNumberDialog, reconcilePendingPurchase } from "@/components/telephony/BuyPhoneNumberDialog";
 import { ConfigFormDialog } from "@/components/telephony/ConfigFormDialog";
 import { PhoneNumberDialog } from "@/components/telephony/PhoneNumberDialog";
+import { rentalLabel, rentalOf } from "@/components/telephony/rentedPhoneNumber";
 import { SetupChecklistCard } from "@/components/telephony/SetupChecklistCard";
 import { SipConnectivityCard } from "@/components/telephony/SipConnectivityCard";
 import { TrunkCard } from "@/components/telephony/TrunkCard";
@@ -63,12 +67,14 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table";
+import { useAccess } from "@/context/AccessContext";
 import { useAppConfig } from "@/context/AppConfigContext";
 import { useOrgConfig } from "@/context/OrgConfigContext";
 import { useOrganizationTimezone } from "@/hooks/useOrganizationTimezone";
 import { apiErrorMessage } from "@/i18n/errors";
 import { useCopy } from "@/i18n/LocaleProvider";
 import { useUiLocale } from "@/i18n/LocaleProvider";
+import { Perm } from "@/lib/access/permissions";
 import { useAuth } from "@/lib/auth";
 import { copyTextToClipboard } from "@/lib/clipboard";
 import { formatDateTime } from "@/lib/dateTime";
@@ -85,6 +91,8 @@ export default function TelephonyConfigurationDetailPage() {
   const configId = Number(params.configId);
 
   const { user, getAccessToken, loading: authLoading } = useAuth();
+  const { can } = useAccess();
+  const canManage = can(Perm.TELEPHONY_MANAGE);
   const { config: appConfig } = useAppConfig();
   const { externalPbxIntegrationsEnabled } = useOrgConfig();
   const organizationTimezone = useOrganizationTimezone();
@@ -107,11 +115,15 @@ export default function TelephonyConfigurationDetailPage() {
       : "";
   const providerWebhookUrl = `${webhookBaseUrl}/api/v1/telephony/${config?.provider}/webhook`;
   const [phoneNumbers, setPhoneNumbers] = useState<PhoneNumberResponse[]>([]);
+  const phoneRows = phoneNumbers.map((number) => ({ number, rental: rentalOf(number) }));
+  const reservation = phoneRows.find(({ rental }) => rental?.idempotency_key)?.number;
+  const canBuyOrRetry = canManage && Boolean(config?.can_buy_phone_numbers || reservation);
   const [loading, setLoading] = useState(true);
   const [syncingNumbers, setSyncingNumbers] = useState(false);
   const [editConfigOpen, setEditConfigOpen] = useState(false);
 
   const [phoneDialogOpen, setPhoneDialogOpen] = useState(false);
+  const [buyDialogOpen, setBuyDialogOpen] = useState(false);
   const [phoneEditTarget, setPhoneEditTarget] = useState<PhoneNumberResponse | null>(
     null,
   );
@@ -135,6 +147,7 @@ export default function TelephonyConfigurationDetailPage() {
     setLoading(true);
     try {
       const token = await getAccessToken();
+      const requestedAt = Date.now();
       const [cfgRes, numbersRes] = await Promise.all([
         getTelephonyConfigurationByIdApiV1OrganizationsTelephonyConfigsConfigIdGet({
           headers: { Authorization: `Bearer ${token}` },
@@ -149,6 +162,9 @@ export default function TelephonyConfigurationDetailPage() {
       if (cfgRes.error) throw new Error(copy(apiErrorMessage(cfgRes.error, copy)));
       if (numbersRes.error) throw new Error(copy(apiErrorMessage(numbersRes.error, copy)));
 
+      if (Array.isArray(numbersRes.data?.phone_numbers)) {
+        reconcilePendingPurchase(configId, numbersRes.data.phone_numbers, requestedAt);
+      }
       setConfig(cfgRes.data ?? null);
       setPhoneNumbers(numbersRes.data?.phone_numbers ?? []);
     } catch (err) {
@@ -230,26 +246,20 @@ export default function TelephonyConfigurationDetailPage() {
           path: { config_id: config.id },
         },
       );
-      if (res.error) throw new Error(apiErrorMessage(res.error, copy));
+      if (res.error) throw new Error(copy(apiErrorMessage(res.error, copy)));
       const outcome = res.data;
       const created = outcome?.created.length ?? 0;
       const updated = outcome?.updated.length ?? 0;
       const skipped = outcome?.skipped ?? [];
       const missing = outcome?.missing_at_provider ?? [];
-      const parts = [
-        `${created} added`,
-        `${updated} refreshed`,
-        ...(skipped.length > 0 ? [`${skipped.length} skipped`] : []),
-      ];
-      toast.success(copy("Numbers refreshed: {value0}", {value0: parts.join(", ")}));
+      const parts = [copy("{value0} added", { value0: created }), copy("{value0} refreshed", { value0: updated }), ...(skipped.length > 0 ? [copy("{value0} skipped", { value0: skipped.length })] : [])];
+      toast.success(copy("Numbers refreshed: {value0}", { value0: parts.join(", ") }));
       for (const s of skipped) {
-        toast.warning(copy("{value0} skipped: {value1}", {value0: s.address, value1: s.reason}));
+        toast.warning(copy("{value0} skipped: {value1}", { value0: s.address, value1: s.reason }));
       }
       if (missing.length > 0) {
         toast.warning(
-          copy("{value0} number{value1} no longer listed by the provider: {value2}", {value0: missing.length, value1: missing.length === 1 ? " is" : "s are", value2: missing
-            .map((n) => n.address)
-            .join(", ")}),
+          missing.length === 1 ? copy("{value0} number is no longer listed by the provider: {value1}", { value0: missing.length, value1: missing.map((n) => n.address).join(", ") }) : copy("{value0} numbers are no longer listed by the provider: {value1}", { value0: missing.length, value1: missing.map((n) => n.address).join(", ") }),
         );
       }
       fetchAll();
@@ -274,7 +284,9 @@ export default function TelephonyConfigurationDetailPage() {
         },
       );
       if (res.error) throw new Error(copy(apiErrorMessage(res.error, copy)));
-      toast.success(copy("Phone number deleted"));
+      toast.success(
+        rentalOf(phoneDeleteTarget) ? copy("Phone number released") : copy("Phone number deleted"),
+      );
       setPhoneDeleteTarget(null);
       fetchAll();
     } catch (err) {
@@ -284,26 +296,27 @@ export default function TelephonyConfigurationDetailPage() {
 
   if (loading) {
     return (
-      <div className="container mx-auto px-4 py-8 space-y-3">
+      <PageShell className="space-y-3">
         <Skeleton className="h-10 w-1/3" />
         <Skeleton className="h-32 w-full" />
         <Skeleton className="h-64 w-full" />
-      </div>
+      </PageShell>
     );
   }
 
   if (!config) {
     return (
-      <div className="container mx-auto px-4 py-8">
+      <PageShell>
         <Button variant="ghost" onClick={() => router.push("/telephony-configurations")}>
-          <ArrowLeft className="h-4 w-4 mr-2" />{copy(" Back")}</Button>
+          <ArrowLeft className="h-4 w-4 mr-2" />{copy(" Back")}
+        </Button>
         <p className="mt-4 text-muted-foreground">{copy("Configuration not found.")}</p>
-      </div>
+      </PageShell>
     );
   }
 
   return (
-    <div className="container mx-auto px-4 py-8 space-y-6">
+    <PageShell className="space-y-6">
       <div>
         <Link
           href="/telephony-configurations"
@@ -340,18 +353,22 @@ export default function TelephonyConfigurationDetailPage() {
               <Copy className="h-3 w-3 shrink-0" />
             </button>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            {config.inactive && (
-              <Button variant="outline" size="sm" onClick={onReactivate}>
-                <RotateCcw className="h-4 w-4 mr-2" />{copy(" Reactivate")}</Button>
-            )}
-            {!config.is_default_outbound && config.supports_outbound !== false && (
-              <Button variant="outline" size="sm" onClick={onSetDefaultOutbound}>
-                <Star className="h-4 w-4 mr-2" />{copy(" Set as default")}</Button>
-            )}
-            <Button variant="outline" size="sm" onClick={() => setEditConfigOpen(true)}>
-              <Pencil className="h-4 w-4 mr-2" />{copy(" Edit credentials")}</Button>
-          </div>
+          {canManage && (
+            <div className="flex items-center gap-2 shrink-0">
+              {config.inactive && (
+                <Button variant="outline" size="sm" onClick={onReactivate}>
+                  <RotateCcw className="h-4 w-4 mr-2" />{copy(" Reactivate")}</Button>
+              )}
+              {!config.is_default_outbound && config.supports_outbound !== false && (
+                <Button variant="outline" size="sm" onClick={onSetDefaultOutbound}>
+                  <Star className="h-4 w-4 mr-2" />{copy(" Set as default")}</Button>
+              )}
+              {!config.can_buy_phone_numbers && (
+                <Button variant="outline" size="sm" onClick={() => setEditConfigOpen(true)}>
+                  <Pencil className="h-4 w-4 mr-2" />{copy(" Edit credentials")}</Button>
+              )}
+            </div>
+          )}
         </CardHeader>
         <CardContent className="space-y-4">
           {config.inactive && (
@@ -374,14 +391,38 @@ export default function TelephonyConfigurationDetailPage() {
             {Object.entries(config.credentials ?? {})
               .filter(([key]) => key !== "external_pbx" || externalPbxIntegrationsEnabled)
               .filter(([key]) => key !== "stasis_app_name" && key !== "webhook_verify_token")
-              .map(([k, v]) => (
-                <div key={k} className="flex justify-between gap-3">
-                  <dt className="text-muted-foreground">{k}</dt>
-                  <dd className="font-mono text-right truncate max-w-[60%]">
-                    {v && typeof v === "object" ? copy("Configured") : String(v ?? "")}
-                  </dd>
-                </div>
-              ))}
+              .map(([key, value]) => {
+                const isObject = value !== null && typeof value === "object";
+                const displayValue = isObject ? copy("Configured") : String(value ?? "");
+                // Masked secrets are placeholders, not usable credential values.
+                const canCopy = !isObject && displayValue !== "" && !displayValue.startsWith("*");
+
+                return (
+                  <div key={key} className="flex min-w-0 items-center justify-between gap-3">
+                    <dt className="text-muted-foreground">{key}</dt>
+                    <dd className="flex min-w-0 max-w-[60%] items-center justify-end gap-1 font-mono text-right">
+                      <span className="truncate">{displayValue}</span>
+                      {canCopy && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon"
+                          className="size-6 text-muted-foreground"
+                          title={copy("Copy {value0}", { value0: key })}
+                          aria-label={copy("Copy {value0}", { value0: key })}
+                          onClick={() => {
+                            copyTextToClipboard(displayValue)
+                              .then(() => toast.success(copy("{value0} copied", { value0: key })))
+                              .catch(() => toast.error(copy("Failed to copy {value0}", { value0: key })));
+                          }}
+                        >
+                          <Copy className="size-3" />
+                        </Button>
+                      )}
+                    </dd>
+                  </div>
+                );
+              })}
           </dl>
           {stasisAppName && (
             <div className="space-y-1 rounded-md border border-dashed p-3">
@@ -471,6 +512,7 @@ export default function TelephonyConfigurationDetailPage() {
 
       {config.supports_trunks ? (
         <TrunkCard
+          canManage={canManage}
           configuration={config}
           phoneNumbers={phoneNumbers}
           onChanged={fetchAll}
@@ -486,7 +528,7 @@ export default function TelephonyConfigurationDetailPage() {
             <CardDescription>
               {config.supports_outbound === false
                 ? copy("Numbers this configuration answers calls on.")
-                : copy("Numbers used as caller ID for outbound and accepted for inbound matching. SIP URIs and extensions are supported alongside PSTN numbers.")}{" "}
+                : copy("Numbers used as caller ID for outbound and accepted for inbound matching.")}{" "}
               <a
                 href="https://docs.dograh.com/integrations/telephony/inbound"
                 target="_blank"
@@ -496,30 +538,46 @@ export default function TelephonyConfigurationDetailPage() {
               </a>
             </CardDescription>
           </div>
-          <div className="flex shrink-0 gap-2">
-            {config.supports_phone_number_sync && (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={onSyncPhoneNumbers}
-                disabled={syncingNumbers}
-              >
-                <RefreshCw
-                  className={`h-4 w-4 mr-2 ${syncingNumbers ? "animate-spin" : ""}`}
-                />
-                {copy("Refresh numbers")}</Button>
-            )}
-            <Button size="sm" onClick={() => openPhoneDialog(null)}>
-              <Plus className="h-4 w-4 mr-2" /> {copy(" Add phone number")}</Button>
-          </div>
+          {canManage && (
+            <div className="flex shrink-0 gap-2">
+              {config.supports_phone_number_sync && (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={onSyncPhoneNumbers}
+                  disabled={syncingNumbers}
+                >
+                  <RefreshCw
+                    className={`h-4 w-4 mr-2 ${syncingNumbers ? "animate-spin" : ""}`}
+                  />
+                  {copy("Refresh numbers")}
+                </Button>
+              )}
+              {canBuyOrRetry ? (
+                <Button size="sm" onClick={() => setBuyDialogOpen(true)}>
+                  <ShoppingCart className="h-4 w-4 mr-2" /> {reservation ? copy("Retry purchase") : copy("Buy number")}
+                </Button>
+              ) : (
+                <Button size="sm" onClick={() => openPhoneDialog(null)}>
+                  <Plus className="h-4 w-4 mr-2" />{copy(" Add phone number")}
+                </Button>
+              )}
+            </div>
+          )}
         </CardHeader>
         <CardContent>
-          {phoneNumbers.length === 0 ? (
+          {phoneNumbers.length === 0 && canManage && config.can_buy_phone_numbers ? (
+            <p className="text-sm text-muted-foreground">
+              {copy("No phone numbers yet. Phone number rentals are coming soon.")}
+            </p>
+          ) : phoneNumbers.length === 0 ? (
             <p className="text-sm text-muted-foreground">
               {copy("No phone numbers yet.")}{" "}
-              {config.supports_phone_number_sync
-                ? copy("Click Refresh numbers to import the numbers on your account, or add one")
-                : copy("Add one")}{" "}
+              {!canManage
+                ? copy("Ask a workspace admin to add one")
+                : config.supports_phone_number_sync
+                  ? copy("Click Refresh numbers to import the numbers on your account, or add one")
+                  : copy("Add one")}{" "}
               {copy("to start")}{" "}
               {config.supports_outbound === false
                 ? copy("receiving")
@@ -538,11 +596,11 @@ export default function TelephonyConfigurationDetailPage() {
                   {(config.trunks?.length ?? 0) > 0 && (
                     <TableHead>{copy("Outbound trunk")}</TableHead>
                   )}
-                  <TableHead className="text-right">{copy("Actions")}</TableHead>
+                  {canManage && <TableHead className="text-right">{copy("Actions")}</TableHead>}
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {phoneNumbers.map((n) => (
+                {phoneRows.map(({ number: n, rental }) => (
                   <TableRow key={n.id}>
                     <TableCell className="font-mono">{n.address}</TableCell>
                     <TableCell>
@@ -577,6 +635,9 @@ export default function TelephonyConfigurationDetailPage() {
                         {n.is_default_caller_id && (
                           <Badge className="gap-1">
                             <Star className="h-3 w-3 fill-current" />{copy(" Default caller")}</Badge>
+                        )}
+                        {rental && (
+                          <Badge variant="outline">{rentalLabel(rental, copy)}</Badge>
                         )}
                       </div>
                     </TableCell>
@@ -620,38 +681,42 @@ export default function TelephonyConfigurationDetailPage() {
                         )}
                       </TableCell>
                     )}
-                    <TableCell className="text-right">
-                      <div className="flex justify-end gap-1">
-                        {!n.is_default_caller_id &&
-                          n.is_active &&
-                          config.supports_outbound !== false && (
+                    {canManage && (
+                      <TableCell className="text-right">
+                        <div className="flex justify-end gap-1">
+                          {!n.is_default_caller_id &&
+                            n.is_active &&
+                            config.supports_outbound !== false && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => onSetDefaultCaller(n)}
+                              title={copy("Set as default caller ID")}
+                            >
+                              <Star className="h-4 w-4" />
+                            </Button>
+                          )}
                           <Button
                             variant="ghost"
                             size="sm"
-                            onClick={() => onSetDefaultCaller(n)}
-                            title={copy("Set as default caller ID")}
+                            onClick={() => openPhoneDialog(n)}
+                            title={copy("Edit")}
                           >
-                            <Star className="h-4 w-4" />
+                            <Pencil className="h-4 w-4" />
                           </Button>
-                        )}
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => openPhoneDialog(n)}
-                          title={copy("Edit")}
-                        >
-                          <Pencil className="h-4 w-4" />
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => setPhoneDeleteTarget(n)}
-                          title={copy("Delete")}
-                        >
-                          <Trash2 className="h-4 w-4 text-destructive" />
-                        </Button>
-                      </div>
-                    </TableCell>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setPhoneDeleteTarget(n)}
+                            title={rental ? copy("Release") : copy("Delete")}
+                            aria-label={rental ? copy("Release") : copy("Delete")}
+                            disabled={Boolean(rental?.idempotency_key)}
+                          >
+                            <Trash2 className="h-4 w-4 text-destructive" />
+                          </Button>
+                        </div>
+                      </TableCell>
+                    )}
                   </TableRow>
                 ))}
               </TableBody>
@@ -661,14 +726,14 @@ export default function TelephonyConfigurationDetailPage() {
       </Card>
 
       <ConfigFormDialog
-        open={editConfigOpen}
+        open={canManage && editConfigOpen}
         onOpenChange={setEditConfigOpen}
         existing={config}
         onSaved={fetchAll}
       />
 
       <PhoneNumberDialog
-        open={phoneDialogOpen}
+        open={canManage && phoneDialogOpen}
         onOpenChange={setPhoneDialogOpen}
         configId={configId}
         supportsOutbound={config?.supports_outbound !== false}
@@ -678,22 +743,58 @@ export default function TelephonyConfigurationDetailPage() {
         onSaved={fetchAll}
       />
 
+      {canBuyOrRetry && reservation ? (
+        <BuyPhoneNumberDialog
+          open={buyDialogOpen}
+          onOpenChange={setBuyDialogOpen}
+          reservation={reservation}
+          retryOnly
+          configId={configId}
+          onRefresh={fetchAll}
+        />
+      ) : (
+        <AlertDialog open={canBuyOrRetry && buyDialogOpen} onOpenChange={setBuyDialogOpen}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{copy("Buy a phone number")}</AlertDialogTitle>
+              <AlertDialogDescription>
+                {copy("Phone number rentals are coming soon.")}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogAction>{copy("Got it")}</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
+
       <AlertDialog
-        open={!!phoneDeleteTarget}
+        open={canManage && !!phoneDeleteTarget}
         onOpenChange={(o) => !o && setPhoneDeleteTarget(null)}
       >
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>{copy("Delete phone number?")}</AlertDialogTitle>
+            <AlertDialogTitle>
+              {phoneDeleteTarget && rentalOf(phoneDeleteTarget)
+                ? copy("Release phone number?")
+                : copy("Delete phone number?")}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              {phoneDeleteTarget?.address}{copy(" will no longer accept inbound calls or be available as a caller ID for this configuration.")}</AlertDialogDescription>
+              {phoneDeleteTarget && rentalOf(phoneDeleteTarget)
+                ? copy("{value0} goes back to the carrier and can't be recovered. You stop paying for it, but this month isn't refunded.", { value0: phoneDeleteTarget.address })
+                : copy("{value0} will no longer accept inbound calls or be available as a caller ID for this configuration.", { value0: phoneDeleteTarget?.address ?? "" })}
+            </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel>{copy("Cancel")}</AlertDialogCancel>
-            <AlertDialogAction onClick={onConfirmDeletePhone}>{copy("Delete")}</AlertDialogAction>
+            <AlertDialogAction onClick={onConfirmDeletePhone}>
+              {phoneDeleteTarget && rentalOf(phoneDeleteTarget)
+                ? copy("Release number")
+                : copy("Delete")}
+            </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </div>
+    </PageShell>
   );
 }

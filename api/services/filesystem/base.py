@@ -1,5 +1,10 @@
 from abc import ABC, abstractmethod
-from typing import Any, Dict, Optional, Protocol
+from typing import Any, Dict, Optional, Protocol, TypedDict
+
+
+class PresignedPost(TypedDict):
+    url: str
+    fields: dict[str, str]
 
 
 class AsyncReadable(Protocol):
@@ -20,6 +25,18 @@ class _AsyncBytesReader:
 
 class BaseFileSystem(ABC):
     """Abstract base class for filesystem operations."""
+
+    async def adelete_file(self, file_path: str) -> bool:
+        """Erase an exact file and all its versions; return true only after verification."""
+        raise NotImplementedError(
+            "This storage backend has no verified deletion adapter"
+        )
+
+    async def alist_object_versions(self, prefix: str, cursor=None):
+        """One bounded metadata page, including noncurrent versions and markers."""
+        raise NotImplementedError(
+            "This storage backend has no version inventory adapter"
+        )
 
     @abstractmethod
     async def acreate_file(self, file_path: str, content: AsyncReadable) -> bool:
@@ -94,28 +111,16 @@ class BaseFileSystem(ABC):
         pass
 
     @abstractmethod
-    async def aget_presigned_put_url(
-        self,
-        file_path: str,
-        expiration: int = 900,
-        content_type: str = "text/csv",
-        max_size: int = 10_485_760,
-    ) -> Optional[str]:
-        """Generate a presigned PUT URL for direct file upload.
-
-        Args:
-            file_path: Path where the file should be uploaded
-            expiration: URL expiration time in seconds (default: 15 minutes)
-            content_type: MIME type of the file (default: text/csv)
-            max_size: Maximum file size in bytes (default: 10MB)
-
-        Returns:
-            Optional[str]: Presigned PUT URL if successful, None otherwise
-        """
-        pass
+    async def aget_presigned_post(
+        self, *, file_path: str, content_type: str, max_size: int, expiration: int
+    ) -> PresignedPost:
+        """Sign an exact object key and media type with a mandatory file size cap."""
+        ...
 
     @abstractmethod
-    async def adownload_file(self, source_path: str, local_path: str, *, max_size: int | None = None) -> bool:
+    async def adownload_file(
+        self, source_path: str, local_path: str, *, max_size: int | None = None
+    ) -> bool:
         """Download a file from storage to local path.
 
         Args:

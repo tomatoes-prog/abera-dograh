@@ -124,17 +124,29 @@ def test_initiate_call_rejects_incomplete_setup_before_run_creation():
     provider.initiate_call.assert_not_awaited()
 
 
-def test_initiate_call_executes_as_workflow_owner_for_shared_org_workflow():
+@pytest.mark.parametrize("uncertain", [False, True])
+def test_initiate_call_uses_authenticated_user_for_shared_org_workflow(uncertain):
+    from api.services.telephony.base import CallInitiationUncertainError
+
     app = _make_test_app()
     client = TestClient(app)
 
     workflow = _workflow()
     provider = _provider()
+    if uncertain:
+        provider.PROVIDER_NAME = "dial"
+        provider.initiate_call.side_effect = CallInitiationUncertainError(
+            "unknown outcome", recovery_token="test-token"
+        )
     quota_mock = AsyncMock(
         return_value=SimpleNamespace(has_quota=True, error_message="")
     )
 
     with (
+        patch("api.services.workflow_run_failure.db_client") as failure_db,
+        patch(
+            "api.routes.telephony.mark_workflow_run_failed", new_callable=AsyncMock
+        ) as fail,
         patch("api.routes.telephony.db_client") as mock_db,
         patch("api.routes.telephony.call_concurrency") as mock_concurrency,
         patch(
@@ -150,6 +162,7 @@ def test_initiate_call_executes_as_workflow_owner_for_shared_org_workflow():
             new=AsyncMock(return_value=("https://api.example.com", "wss://ignored")),
         ),
     ):
+        failure_db.update_workflow_run = AsyncMock()
         slot = object()
         mock_concurrency.acquire_org_slot = AsyncMock(return_value=slot)
         mock_concurrency.bind_workflow_run = AsyncMock()
@@ -179,6 +192,16 @@ def test_initiate_call_executes_as_workflow_owner_for_shared_org_workflow():
             json={"workflow_id": workflow.id, "phone_number": "+15551234567"},
         )
 
+    if uncertain:
+        assert response.status_code == 502
+        update = failure_db.update_workflow_run.await_args.kwargs
+        assert update["run_id"] == 501
+        assert update["only_if_unfinished"]
+        assert update["gathered_context"]["call_recovery_token"] == "test-token"
+        assert update["gathered_context"]["call_initiation_uncertain"]
+        fail.assert_not_awaited()
+        mock_concurrency.release_workflow_run_slot.assert_not_awaited()
+        return
     assert response.status_code == 200
     quota_mock.assert_awaited_once_with(
         workflow_id=workflow.id,
@@ -192,7 +215,7 @@ def test_initiate_call_executes_as_workflow_owner_for_shared_org_workflow():
     create_args = create_call.args
     create_kwargs = create_call.kwargs
     assert create_args[1] == workflow.id
-    assert create_kwargs["user_id"] == workflow.user_id
+    assert create_kwargs["user_id"] == 7
     assert create_kwargs["organization_id"] == workflow.organization_id
     assert create_kwargs["definition_id"] == 77
     assert create_kwargs["initial_context"]["template_key"] == "template-value"
@@ -351,12 +374,15 @@ def test_initiate_call_uses_organization_preference_phone_number():
     mock_db.get_user_configurations.assert_not_called()
 
 
-def test_initiate_call_rejects_existing_run_for_different_workflow():
+@pytest.mark.parametrize("ari", [True, False])
+def test_initiate_call_rejects_existing_run_for_different_workflow_or_pbx(ari):
     app = _make_test_app()
     client = TestClient(app)
 
     workflow = _workflow()
     provider = _provider()
+    if ari:
+        provider.PROVIDER_NAME = "ari"
     quota_mock = AsyncMock(
         return_value=SimpleNamespace(has_quota=True, error_message="")
     )
@@ -389,7 +415,11 @@ def test_initiate_call_rejects_existing_run_for_different_workflow():
         mock_db.get_workflow_run = AsyncMock(
             return_value=SimpleNamespace(
                 id=501,
-                workflow_id=44,
+                workflow_id=workflow.id if ari else 44,
+                mode="ari",
+                call_type="outbound",
+                is_completed=False,
+                gathered_context={},
                 name="WR-TEL-OUT-00000044",
                 initial_context={},
             )
@@ -404,8 +434,11 @@ def test_initiate_call_rejects_existing_run_for_different_workflow():
             },
         )
 
-    assert response.status_code == 400
-    assert response.json()["detail"] == "workflow_run_workflow_mismatch"
+    if ari:
+        assert response.status_code == 409
+    else:
+        assert response.status_code == 400
+        assert response.json()["detail"] == "workflow_run_workflow_mismatch"
     mock_db.get_workflow_run.assert_awaited_once_with(501, organization_id=11)
     mock_concurrency.release_slot.assert_awaited_once()
     assert not mock_db.create_workflow_run.called
@@ -619,7 +652,14 @@ async def test_inbound_run_rejects_when_concurrency_limit_reached():
 
 
 @pytest.mark.asyncio
-async def test_smallwebrtc_run_reaching_telephony_websocket_closes_without_running():
+async def test_smallwebrtc_run_reaching_telephony_websocket_closes_without_running(
+    monkeypatch,
+):
+    from api import constants
+
+    monkeypatch.setattr(
+        constants, "TELEPHONY_WS_TOKEN_SECRET", "test-only-media-secret"
+    )
     websocket = AsyncMock()
     workflow_run = SimpleNamespace(
         id=501,
@@ -646,7 +686,10 @@ async def test_smallwebrtc_run_reaching_telephony_websocket_closes_without_runni
         mock_db.update_workflow_run = AsyncMock()
 
         from api.services.telephony.ws_auth import mint_ws_token
-        await _handle_telephony_websocket(websocket, 33, 11, 501, token=mint_ws_token(33, 11, 501))
+
+        await _handle_telephony_websocket(
+            websocket, 33, 11, 501, token=mint_ws_token(33, 11, 501)
+        )
 
     mock_db.get_workflow_run.assert_awaited_once_with(501, organization_id=11)
     mock_db.get_workflow.assert_awaited_once_with(33, organization_id=11)
@@ -660,3 +703,44 @@ async def test_smallwebrtc_run_reaching_telephony_websocket_closes_without_runni
     assert mock_db.update_workflow_run.await_count == 0
     assert provider_lookup.await_count == 0
     mock_concurrency.unregister_active_call.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_telephony_websocket_leaves_run_initialized_until_stream_starts(
+    monkeypatch,
+):
+    """Telnyx opens the media socket while the callee is still ringing. The run
+    must stay 'initialized' until the stream starts, or a busy / no-answer
+    hangup looks like a started pipeline and skips its post-call integrations.
+    """
+    from api import constants
+
+    monkeypatch.setattr(constants, "TELEPHONY_WS_TOKEN_ENFORCE", False)
+    websocket = AsyncMock()
+    websocket.query_params = {}
+    workflow_run = SimpleNamespace(
+        id=502,
+        workflow_id=33,
+        mode=WorkflowRunMode.TELNYX.value,
+        state=WorkflowRunState.INITIALIZED.value,
+        initial_context={"provider": "telnyx"},
+        gathered_context={},
+    )
+    workflow = SimpleNamespace(id=33, organization_id=11, user_id=99)
+    provider = SimpleNamespace(PROVIDER_NAME="telnyx", handle_websocket=AsyncMock())
+
+    with (
+        patch("api.routes.telephony.db_client") as mock_db,
+        patch(
+            "api.routes.telephony.get_telephony_provider_for_run",
+            new=AsyncMock(return_value=provider),
+        ),
+    ):
+        mock_db.get_workflow_run = AsyncMock(return_value=workflow_run)
+        mock_db.get_workflow = AsyncMock(return_value=workflow)
+        mock_db.update_workflow_run = AsyncMock()
+
+        await _handle_telephony_websocket(websocket, 33, 11, 502)
+
+    provider.handle_websocket.assert_awaited_once_with(websocket, 33, 11, 502)
+    mock_db.update_workflow_run.assert_not_awaited()

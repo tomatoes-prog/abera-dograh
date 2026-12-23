@@ -2,3 +2,5 @@ mypy==2.0.0
 watchfiles==1.1.1
 datamodel-code-generator==0.56.1
 twine==6.2.0
+# MinIO ships only for tests: the managed image uses S3.
+minio==7.2.16

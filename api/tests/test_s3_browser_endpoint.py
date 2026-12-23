@@ -29,13 +29,23 @@ def filesystem():
     return fs
 
 
-@pytest.mark.parametrize("operation", ["GET", "PUT"])
-async def test_browser_links_are_signed_for_public_host(filesystem, operation):
+def _post(filesystem, key):
+    return filesystem.aget_presigned_post(
+        file_path=key, content_type="text/plain", max_size=10, expiration=900
+    )
+
+
+async def test_browser_upload_form_is_signed_for_public_host(filesystem):
+    post = await _post(filesystem, "knowledge_base/1/document/lista.txt")
+    assert urlsplit(post["url"]).netloc == "localhost:9000"
+    assert post["fields"]["key"] == (
+        "subscriptions/example/knowledge_base/1/document/lista.txt"
+    )
+
+
+async def test_browser_links_are_signed_for_public_host(filesystem):
     key = "knowledge_base/1/document/lista de precios.txt"
-    if operation == "PUT":
-        url = await filesystem.aget_presigned_put_url(key, content_type="text/plain")
-    else:
-        url = await filesystem.aget_signed_url(key, force_inline=True)
+    url = await filesystem.aget_signed_url(key, force_inline=True)
     parsed = urlsplit(url)
     assert parsed.netloc == "localhost:9000"
     assert (
@@ -46,10 +56,7 @@ async def test_browser_links_are_signed_for_public_host(filesystem, operation):
     assert query["X-Amz-Algorithm"] == ["AWS4-HMAC-SHA256"]
     assert "host" in query["X-Amz-SignedHeaders"][0].split(";")
     assert query["X-Amz-Signature"]
-    if operation == "PUT":
-        assert "content-type" in query["X-Amz-SignedHeaders"][0].split(";")
-    else:
-        assert query["response-content-disposition"] == ["inline"]
+    assert query["response-content-disposition"] == ["inline"]
 
 
 async def test_internal_download_link_keeps_server_host(filesystem):
@@ -65,9 +72,9 @@ async def test_unset_browser_endpoint_preserves_existing_links(
 ):
     filesystem.public_endpoint_url = public_endpoint
     get_url = await filesystem.aget_signed_url("document.txt")
-    put_url = await filesystem.aget_presigned_put_url("document.txt")
+    post = await _post(filesystem, "document.txt")
     assert urlsplit(get_url).netloc == "storage.internal:9000"
-    assert urlsplit(put_url).netloc == "storage.internal:9000"
+    assert urlsplit(post["url"]).netloc == "storage.internal:9000"
 
 
 async def test_server_reads_and_writes_keep_internal_endpoint(filesystem, monkeypatch):
@@ -96,7 +103,13 @@ async def test_server_reads_and_writes_keep_internal_endpoint(filesystem, monkey
     )
 
 
-async def test_managed_upload_cannot_bypass_quota_with_public_endpoint(filesystem):
+async def test_managed_upload_cannot_bypass_quota_with_public_endpoint(
+    filesystem, monkeypatch
+):
+    from api.services.abera import storage_upload
+
+    grant = AsyncMock(return_value={"url": "proxy", "fields": {}})
+    monkeypatch.setattr(storage_upload, "create_upload_form_grant", grant)
     filesystem.storage_limit_bytes = 100
-    with pytest.raises(ValueError, match="quota-controlled"):
-        await filesystem.aget_presigned_put_url("document.txt")
+    assert (await _post(filesystem, "document.txt"))["url"] == "proxy"
+    grant.assert_awaited_once_with("document.txt", "text/plain", 10, 900)

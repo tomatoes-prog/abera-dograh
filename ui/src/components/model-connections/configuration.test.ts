@@ -68,6 +68,28 @@ describe("model connection editor settings", () => {
         expect(resetDependentFields({ model: "flux" }, schema, "model")).toEqual({ model: "flux", voice: null });
         const settings = { model: "flux", voice: "flux-maeve-en" };
         expect(resetDependentFields(settings, schema, "speed")).toBe(settings);
+
+        const modelOptionsSchema = {
+            properties: {
+                model: { enum: ["bulbul:v4-flash", "bulbul:v3"] },
+                voice: {
+                    default: "shubh_enhi_ads",
+                    reset_on_change: ["model"],
+                    model_options: {
+                        "bulbul:v4-flash": ["shubh_enhi_ads", "shubh_en_narration_gentle"],
+                        "bulbul:v3": ["shubh", "aditya"],
+                    },
+                },
+            },
+        };
+        expect(resetDependentFields({ model: "bulbul:v3", voice: "shubh_enhi_ads" }, modelOptionsSchema, "model")).toEqual({
+            model: "bulbul:v3",
+            voice: "shubh",
+        });
+        expect(resetDependentFields({ model: "bulbul:v4-flash", voice: "shubh" }, modelOptionsSchema, "model")).toEqual({
+            model: "bulbul:v4-flash",
+            voice: "shubh_enhi_ads",
+        });
     });
     it("removes hidden, computed, and credential fields without dropping valid settings", () => {
         const schema = { properties: { ...catalog.services.llm!.openai.settings_schema.properties, output: { readOnly: true } } };
@@ -93,6 +115,24 @@ describe("model connection editor settings", () => {
         expect(dograh).not.toHaveProperty("llm_fallback");
         expect(cleanConfiguration({ ...dograh, llm_fallback: configured.llm_fallback }, catalog, available)).not.toHaveProperty("llm_fallback");
         expect(configurationForMode("cascade", dograh, catalog, available).llm_fallback).toBeUndefined();
+    });
+
+    it("applies the selected endpoint's constraints when saving a custom model", () => {
+        const schema = { properties: {
+            model: {},
+            temperature: {
+                model_constraints: [{ pattern: ".+", supported: false }],
+                custom_endpoint: {
+                    field: "base_url", default_hostname: "api.openai.com", maximum: 2, description: "Custom range",
+                    model_constraints: [{ pattern: "^gateway-reasoner$", supported: false }],
+                },
+            },
+        } };
+        const settings = { model: "unseen-model", temperature: 0.25 };
+        const proxy = { base_url: "https://proxy.example.org/v1" };
+        expect(cleanSettings(settings, schema, { base_url: "https://api.openai.com/v1" })).toEqual({ model: "unseen-model" });
+        expect(cleanSettings(settings, schema, proxy)).toEqual(settings);
+        expect(cleanSettings({ ...settings, model: "gateway-reasoner" }, schema, proxy)).toEqual({ model: "gateway-reasoner" });
     });
 
     it("removes both numeric maximum declarations for custom endpoints", () => {

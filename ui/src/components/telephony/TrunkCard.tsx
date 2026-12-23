@@ -53,6 +53,7 @@ import { detailFromError } from "@/lib/apiError";
 
 
 interface TrunkCardProps {
+  canManage: boolean;
   configuration: TelephonyConfigurationDetail;
   /** Every number on the configuration; the card picks out each trunk's own. */
   phoneNumbers: PhoneNumberResponse[];
@@ -71,6 +72,7 @@ interface TrunkCardProps {
  * including the ones that belong to no trunk.
  */
 export function TrunkCard({
+  canManage,
   configuration,
   phoneNumbers,
   onChanged,
@@ -178,12 +180,17 @@ export function TrunkCard({
             <CardTitle>{copy("Outbound trunks")}</CardTitle>
             <CardDescription>{copy("Each trunk is one route to a carrier or PBX. Numbers listed under a trunk dial out on it; numbers with no trunk are managed in Phone numbers below.")}</CardDescription>
           </div>
-          <Button size="sm" onClick={openCreate} disabled={submitting}>
-            <Plus className="h-4 w-4 mr-2" />{copy(" Add trunk")}</Button>
+          {canManage && (
+            <Button size="sm" onClick={openCreate} disabled={submitting}>
+              <Plus className="h-4 w-4 mr-2" />{copy(" Add trunk")}
+            </Button>
+          )}
         </CardHeader>
         <CardContent className="space-y-4">
           {trunks.length === 0 ? (
-            <p className="text-sm text-muted-foreground">{copy("No trunks yet. Add one pointing at your SIP carrier or PBX to place outbound calls on this configuration.")}</p>
+            <p className="text-sm text-muted-foreground">
+              {canManage ? copy("No trunks yet. Add one pointing at your SIP carrier or PBX to place outbound calls on this configuration.") : copy("No trunks yet.")}
+            </p>
           ) : (
             trunks.map((trunk) => {
               const assigned = phoneNumbers.filter(
@@ -208,35 +215,38 @@ export function TrunkCard({
                         </p>
                       )}
                     </div>
-                    <div className="flex items-center gap-1">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={submitting}
-                        onClick={() => onAddPhoneNumber(trunk)}
-                      >
-                        <Plus className="h-4 w-4 mr-2" />{copy(" Add number")}</Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={submitting}
-                        onClick={() => openEdit(trunk)}
-                        aria-label={copy("Edit trunk {value0}", {value0: trunk.name})}
-                        title={copy("Edit trunk")}
-                      >
-                        <Pencil className="h-4 w-4" />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={submitting}
-                        onClick={() => setDeleteTarget(trunk)}
-                        aria-label={copy("Delete trunk {value0}", {value0: trunk.name})}
-                        title={copy("Delete trunk")}
-                      >
-                        <Trash2 className="h-4 w-4 text-destructive" />
-                      </Button>
-                    </div>
+                    {canManage && (
+                      <div className="flex items-center gap-1">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={submitting}
+                          onClick={() => onAddPhoneNumber(trunk)}
+                        >
+                          <Plus className="h-4 w-4 mr-2" />{copy(" Add number")}
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={submitting}
+                          onClick={() => openEdit(trunk)}
+                          aria-label={copy("Edit trunk {value0}", {value0: trunk.name})}
+                          title={copy("Edit trunk")}
+                        >
+                          <Pencil className="h-4 w-4" />
+                        </Button>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={submitting}
+                          onClick={() => setDeleteTarget(trunk)}
+                          aria-label={copy("Delete trunk {value0}", {value0: trunk.name})}
+                          title={copy("Delete trunk")}
+                        >
+                          <Trash2 className="h-4 w-4 text-destructive" />
+                        </Button>
+                      </div>
+                    )}
                   </div>
 
                   {assigned.length === 0 ? (
@@ -265,15 +275,17 @@ export function TrunkCard({
                                 <Star className="h-3 w-3 fill-current" />{copy(" Default caller")}</Badge>
                             )}
                           </div>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => onEditPhoneNumber(number)}
-                            aria-label={copy("Edit {value0}", {value0: number.address})}
-                            title={copy("Edit phone number")}
-                          >
-                            <Pencil className="h-4 w-4" />
-                          </Button>
+                          {canManage && (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => onEditPhoneNumber(number)}
+                              aria-label={copy("Edit {value0}", {value0: number.address})}
+                              title={copy("Edit phone number")}
+                            >
+                              <Pencil className="h-4 w-4" />
+                            </Button>
+                          )}
                         </li>
                       ))}
                     </ul>
@@ -285,7 +297,7 @@ export function TrunkCard({
         </CardContent>
       </Card>
 
-      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+      <Dialog open={canManage && dialogOpen} onOpenChange={setDialogOpen}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>{editing ? copy("Edit trunk") : copy("Add trunk")}</DialogTitle>
@@ -343,7 +355,7 @@ export function TrunkCard({
       </Dialog>
 
       <AlertDialog
-        open={!!deleteTarget}
+        open={canManage && !!deleteTarget}
         onOpenChange={(next) => !next && setDeleteTarget(null)}
       >
         <AlertDialogContent>
