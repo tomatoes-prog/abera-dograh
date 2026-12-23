@@ -570,7 +570,7 @@ async def test_mutation_routes_invalidate_after_committing(
                     RecordingCreateRequestSchema(
                         recording_id="welcome",
                         transcript="Hello",
-                        storage_key=row.storage_key,
+                        storage_key="recordings/1/welcome/audio.wav",
                     )
                 ]
             ),

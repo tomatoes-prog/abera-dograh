@@ -5,6 +5,7 @@ from loguru import logger
 
 from api.constants import (
     ABERA_STORAGE_LIMIT_BYTES,
+    DEPLOYMENT_MODE,
     ENABLE_AWS_S3,
     ENVIRONMENT,
     S3_ADDRESSING_STYLE,
@@ -27,6 +28,8 @@ def get_storage_for_backend(backend: str) -> BaseFileSystem:
     Historical MinIO values require an explicit data migration.
     """
     if backend == StorageBackend.MINIO.value:
+        if DEPLOYMENT_MODE == "saas":
+            raise ValueError("Hosted storage requires expiring S3 download URLs")
         raise ValueError("Legacy MinIO objects must be migrated to S3 before access")
 
     # Code 1: AWS S3 implementation (cloud deployments)

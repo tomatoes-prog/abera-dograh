@@ -41,15 +41,10 @@ class LocalFileSystem(BaseFileSystem):
             "modified_at": datetime.fromtimestamp(stat.st_mtime),
         }
 
-    async def aget_presigned_put_url(
-        self,
-        file_path: str,
-        expiration=900,
-        content_type="text/csv",
-        max_size=10_485_760,
+    async def aget_presigned_post(
+        self, *, file_path: str, content_type: str, max_size: int, expiration: int
     ):
-        # Local disk has no HTTP upload endpoint to sign.
-        return None
+        raise NotImplementedError("Local disk has no HTTP upload endpoint to sign.")
 
     async def adownload_file(
         self, source_path: str, local_path: str, *, max_size=None

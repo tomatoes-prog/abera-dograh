@@ -566,13 +566,15 @@ export default function TelephonyConfigurationDetailPage() {
           )}
         </CardHeader>
         <CardContent>
-          {phoneNumbers.length === 0 ? (
+          {phoneNumbers.length === 0 && canManage && config.can_buy_phone_numbers ? (
+            <p className="text-sm text-muted-foreground">
+              {copy("No phone numbers yet. Phone number rentals are coming soon.")}
+            </p>
+          ) : phoneNumbers.length === 0 ? (
             <p className="text-sm text-muted-foreground">
               {copy("No phone numbers yet.")}{" "}
               {!canManage
                 ? copy("Ask a workspace admin to add one")
-                : config.can_buy_phone_numbers
-                ? copy("Buy one")
                 : config.supports_phone_number_sync
                   ? copy("Click Refresh numbers to import the numbers on your account, or add one")
                   : copy("Add one")}{" "}
@@ -741,15 +743,29 @@ export default function TelephonyConfigurationDetailPage() {
         onSaved={fetchAll}
       />
 
-      {canBuyOrRetry && (
+      {canBuyOrRetry && reservation ? (
         <BuyPhoneNumberDialog
           open={buyDialogOpen}
           onOpenChange={setBuyDialogOpen}
           reservation={reservation}
-          retryOnly={!config.can_buy_phone_numbers}
+          retryOnly
           configId={configId}
           onRefresh={fetchAll}
         />
+      ) : (
+        <AlertDialog open={canBuyOrRetry && buyDialogOpen} onOpenChange={setBuyDialogOpen}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{copy("Buy a phone number")}</AlertDialogTitle>
+              <AlertDialogDescription>
+                {copy("Phone number rentals are coming soon.")}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogAction>{copy("Got it")}</AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
       )}
 
       <AlertDialog

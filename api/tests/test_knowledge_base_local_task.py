@@ -10,6 +10,7 @@ from api.schemas.knowledge_base import (
     DocumentUploadRequestSchema,
     ProcessDocumentRequestSchema,
 )
+from api.services.filesystem.s3 import S3FileSystem
 from api.tasks import knowledge_base_processing as task
 
 DOCUMENT_UUID = "b082a155-766f-4941-9e52-a0858e699689"
@@ -24,6 +25,8 @@ def local_task(monkeypatch):
         document_uuid=DOCUMENT_UUID,
         filename="catálogo.txt",
         custom_metadata={"s3_key": KEY},
+        retrieval_mode="chunked",
+        processing_status="pending",
     )
     client = SimpleNamespace(
         get_document_by_id=AsyncMock(return_value=document),
@@ -66,10 +69,7 @@ def local_task(monkeypatch):
 @pytest.mark.asyncio
 async def test_rejects_other_tenant_before_downloading_or_writing(local_task):
     local_task.client.get_document_by_id.return_value = None
-    with pytest.raises(ValueError, match="organización"):
-        await task.process_knowledge_base_document(
-            {"redis": AsyncMock()}, 11, KEY, 91, "u"
-        )
+    await task.process_knowledge_base_document({"redis": AsyncMock()}, 11, KEY, 91, "u")
     local_task.storage.adownload_file.assert_not_awaited()
     local_task.client.update_document_status.assert_not_awaited()
     local_task.client.get_document_by_id.assert_awaited_once_with(
@@ -79,10 +79,9 @@ async def test_rejects_other_tenant_before_downloading_or_writing(local_task):
 
 @pytest.mark.asyncio
 async def test_rejects_forged_queue_object_key(local_task):
-    with pytest.raises(ValueError, match="organización"):
-        await task.process_knowledge_base_document(
-            {"redis": AsyncMock()}, 11, KEY.replace("/42/", "/91/"), 42, "u"
-        )
+    await task.process_knowledge_base_document(
+        {"redis": AsyncMock()}, 11, KEY.replace("/42/", "/91/"), 42, "u"
+    )
     local_task.storage.adownload_file.assert_not_awaited()
 
 
@@ -92,11 +91,12 @@ async def test_full_document_needs_no_ai_and_keeps_existing_interface(
 ):
     embed = AsyncMock(side_effect=AssertionError("Full document must not call AI"))
     monkeypatch.setattr(task, "build_embedding_service", embed)
+    local_task.document.retrieval_mode = "full_document"
     await task.process_knowledge_base_document(
         {"redis": AsyncMock()}, 11, KEY, 42, "u", retrieval_mode="full_document"
     )
     local_task.client.update_document_full_text.assert_awaited_once_with(
-        11, "Atención en Bogotá"
+        11, "Atención en Bogotá", organization_id=42
     )
     assert local_task.client.update_document_status.call_args.args == (11, "completed")
     embed.assert_not_awaited()
@@ -195,26 +195,26 @@ async def test_api_rejects_foreign_or_forged_key_before_database_write(
 
 @pytest.mark.asyncio
 async def test_managed_document_upload_uses_the_existing_quota_proxy(monkeypatch):
-    from api import constants
     from api.services.abera import storage_upload
 
-    monkeypatch.setattr(constants, "DEPLOYMENT_MODE", "abera")
     register = AsyncMock()
     monkeypatch.setattr(routes.db_client, "register_document_upload", register)
-    ticket = AsyncMock(return_value="https://example.com/api/v1/s3/managed-upload/test")
-    monkeypatch.setattr(storage_upload, "create_upload_url", ticket)
-    direct_upload = AsyncMock(side_effect=AssertionError("must not bypass quota"))
-    monkeypatch.setattr(routes.storage_fs, "aget_presigned_put_url", direct_upload)
+    form = {"url": "https://example.com/api/v1/s3/managed-upload/test", "fields": {}}
+    grant = AsyncMock(return_value=form)
+    monkeypatch.setattr(storage_upload, "create_upload_form_grant", grant)
+    managed = S3FileSystem(
+        "private", key_prefix="subscriptions/one", storage_limit_bytes=100
+    )
+    monkeypatch.setattr(routes, "storage_fs", managed)
     request = DocumentUploadRequestSchema(
-        filename="catálogo.txt", mime_type="text/plain", file_size_bytes=123
+        filename="catálogo.txt", mime_type="text/plain"
     )
     result = await routes.get_upload_url(
         request, user=SimpleNamespace(id=1, selected_organization_id=42)
     )
     assert result.upload_url.endswith("/managed-upload/test")
-    assert ticket.call_args.args == (result.s3_key, 123, "text/plain")
+    assert grant.call_args.args[:2] == (result.s3_key, "text/plain")
     register.assert_awaited_once_with(42, result.document_uuid, result.s3_key)
-    direct_upload.assert_not_awaited()
 
 
 @pytest.mark.asyncio

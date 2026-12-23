@@ -7,10 +7,12 @@ import aioboto3
 import aiofiles
 from botocore.config import Config
 from botocore.exceptions import ClientError
+from loguru import logger
 
 from api.services.filesystem.quota import StorageQuotaExceeded, storage_write_lock
 
-from .base import AsyncReadable, BaseFileSystem
+from .base import AsyncReadable, BaseFileSystem, PresignedPost
+from .errors import storage_error_details
 
 
 class S3FileSystem(BaseFileSystem):
@@ -272,7 +274,8 @@ class S3FileSystem(BaseFileSystem):
                     ExpiresIn=expiration,
                 )
             return url
-        except ClientError:
+        except ClientError as exc:
+            logger.error("S3 URL signing failed ({})", storage_error_details(exc))
             return None
 
     async def aget_file_metadata(self, file_path: str) -> Optional[Dict[str, Any]]:
@@ -293,32 +296,29 @@ class S3FileSystem(BaseFileSystem):
         except ClientError:
             return None
 
-    async def aget_presigned_put_url(
-        self,
-        file_path: str,
-        expiration: int = 900,
-        content_type: str = "text/csv",
-        max_size: int = 10_485_760,
-    ) -> Optional[str]:
-        """Generate a presigned PUT URL; managed writes use the bounded upload proxy."""
+    async def aget_presigned_post(
+        self, *, file_path: str, content_type: str, max_size: int, expiration: int
+    ) -> PresignedPost:
         if self.storage_limit_bytes is not None:
-            raise ValueError("Managed uploads must use the quota-controlled proxy")
-        try:
-            async with self.session.client(
-                "s3", **self._client_kwargs(for_presigning=True)
-            ) as s3_client:
-                url = await s3_client.generate_presigned_url(
-                    "put_object",
-                    Params={
-                        "Bucket": self.bucket_name,
-                        "Key": self._key(file_path),
-                        "ContentType": content_type,
-                    },
-                    ExpiresIn=expiration,
-                )
-            return url
-        except ClientError:
-            return None
+            # Managed uploads go through the server so the quota is enforced.
+            from api.services.abera.storage_upload import create_upload_form_grant
+
+            return await create_upload_form_grant(
+                file_path, content_type, max_size, expiration
+            )
+        async with self.session.client(
+            "s3", **self._client_kwargs(for_presigning=True)
+        ) as s3_client:
+            return await s3_client.generate_presigned_post(
+                Bucket=self.bucket_name,
+                Key=self._key(file_path),
+                Fields={"Content-Type": content_type},
+                Conditions=[
+                    {"Content-Type": content_type},
+                    ["content-length-range", 1, max_size],
+                ],
+                ExpiresIn=expiration,
+            )
 
     async def adownload_file(
         self, source_path: str, local_path: str, *, max_size: int | None = None
@@ -351,7 +351,8 @@ class S3FileSystem(BaseFileSystem):
                                     )
                                 await output.write(chunk)
             return True
-        except ClientError:
+        except ClientError as exc:
+            logger.error("S3 download failed ({})", storage_error_details(exc))
             return False
 
     async def acopy_file(self, source_path: str, destination_path: str) -> bool:

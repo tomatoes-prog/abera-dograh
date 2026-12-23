@@ -24,24 +24,25 @@ from api.schemas.knowledge_base import (
     ProcessDocumentRequestSchema,
 )
 from api.sdk_expose import sdk_expose
+from api.services import account_policy
 from api.services.authz.context import require
 from api.services.authz.permissions import Perm
-from api.services.knowledge_base.processing import (
-    MAX_FILE_SIZE_BYTES,
-    SUPPORTED_EXTENSIONS,
-)
+from api.services.content_access import record_access
+from api.services.direct_uploads import create_upload_form
+from api.services.knowledge_base.processing import SUPPORTED_EXTENSIONS
 from api.services.knowledge_base_content import (
     DocumentContentConflictError,
     DocumentContentTooLargeError,
     DocumentNotEditableError,
     enqueue_document_processing,
-    is_organization_storage_key,
     read_document_content,
     update_document_content,
 )
+from api.services.knowledge_base_limits import MAX_FILE_SIZE_BYTES
 from api.services.model_services.policy import MPSDisabledError
 from api.services.posthog_tenant import capture_tenant_event
 from api.services.storage import storage_fs
+from api.utils.document_keys import is_document_key
 from api.utils.storage_keys import is_plain_filename
 
 router = APIRouter(prefix="/knowledge-base", tags=["knowledge-base"])
@@ -99,87 +100,33 @@ def _to_document_response(
 @router.post(
     "/upload-url",
     response_model=DocumentUploadResponseSchema,
-    summary="Get presigned URL for document upload",
+    summary="Get a signed POST form for a document",
 )
 async def get_upload_url(
     request: DocumentUploadRequestSchema,
     user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
-    """Generate a presigned PUT URL for uploading a document.
-
-    This endpoint:
-    1. Generates a unique document UUID for organizing the S3 key
-    2. Generates a presigned S3/MinIO URL for uploading the file
-    3. Returns the upload URL and document metadata
-
-    After uploading to the returned URL, call /process-document to create
-    the document record and trigger processing.
-
-    Access Control:
-    * All authenticated users can upload documents scoped to their organization.
-    """
+    """Upload the document with the returned form, then call /process-document."""
+    if not is_plain_filename(request.filename):
+        raise HTTPException(status_code=400, detail="Invalid filename")
 
     if not user.selected_organization_id:
         raise HTTPException(400, "Selecciona una organización.")
     _validate_filename(request.filename)
-    if not is_plain_filename(request.filename):
-        raise HTTPException(status_code=400, detail="Invalid filename")
+
+    document_uuid = str(uuid.uuid4())
+    org_id = user.selected_organization_id
+    key = f"knowledge_base/{org_id}/{document_uuid}/{request.filename}"
+    form = await create_upload_form(
+        storage_fs, organization_id=org_id, key=key, content_type=request.mime_type
+    )
     try:
-        # Generate unique document UUID for S3 organization
-        document_uuid = str(uuid.uuid4())
-
-        # Generate S3 key: knowledge_base/{org_id}/{document_uuid}/{filename}
-        s3_key = f"knowledge_base/{user.selected_organization_id}/{document_uuid}/{request.filename}"
-
-        from api.constants import DEPLOYMENT_MODE
-
-        if DEPLOYMENT_MODE == "abera":
-            from api.services.abera.storage_upload import create_upload_url
-
-            if request.file_size_bytes is None:
-                raise HTTPException(
-                    422, "Indica el tamaño del archivo para autorizar la carga."
-                )
-            upload_url = await create_upload_url(
-                s3_key, request.file_size_bytes, request.mime_type
-            )
-        else:
-            upload_url = await storage_fs.aget_presigned_put_url(
-                file_path=s3_key,
-                expiration=1800,
-                content_type=request.mime_type,
-                max_size=MAX_FILE_SIZE_BYTES,
-            )
-
-        if not upload_url:
-            raise HTTPException(
-                status_code=500, detail="Failed to generate presigned upload URL"
-            )
-
-        await db_client.register_document_upload(
-            user.selected_organization_id, document_uuid, s3_key
-        )
-
-        logger.info(
-            f"Generated upload URL for document {document_uuid}, "
-            f"user {user.id}, org {user.selected_organization_id}"
-        )
-
-        return DocumentUploadResponseSchema(
-            upload_url=upload_url,
-            document_uuid=document_uuid,
-            s3_key=s3_key,
-        )
-
+        await db_client.register_document_upload(org_id, document_uuid, key)
     except DocumentUploadExpired as exc:
         raise HTTPException(410, str(exc)) from None
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.error(f"Error generating upload URL: {exc}")
-        raise HTTPException(
-            status_code=500, detail="Failed to generate upload URL"
-        ) from exc
+    return DocumentUploadResponseSchema(
+        **form.model_dump(), document_uuid=document_uuid, s3_key=key
+    )
 
 
 @router.post(
@@ -193,7 +140,7 @@ async def process_document(
 ):
     """Trigger asynchronous processing of an uploaded document.
 
-    This endpoint should be called after successfully uploading a file to the presigned URL.
+    This endpoint should be called after a successful multipart POST to storage.
     It will:
     1. Create a document record in the database with the specified UUID
     2. Enqueue a background task to process the document (chunking and embedding)
@@ -215,29 +162,33 @@ async def process_document(
         raise HTTPException(
             422, "El identificador del documento no es válido."
         ) from None
-    if not is_organization_storage_key(request.s3_key, user.selected_organization_id):
+    filename = request.s3_key.rsplit("/", 1)[-1]
+    if not is_document_key(
+        request.s3_key, user.selected_organization_id, document_uuid, filename
+    ):
         logger.warning(
-            f"Rejected document processing for a storage key outside the "
+            f"Rejected document processing for a key mismatched with the "
             f"organization: user {user.id}, org {user.selected_organization_id}"
         )
         raise HTTPException(status_code=400, detail="Invalid document storage key")
-    filename = request.s3_key.split("/")[-1]
     _validate_filename(filename)
-    if (
-        request.s3_key
-        != f"knowledge_base/{user.selected_organization_id}/{document_uuid}/{filename}"
-    ):
-        raise HTTPException(403, "El archivo no pertenece a esta organización.")
+    await account_policy.consume(
+        "knowledge_base.write", user.selected_organization_id, user=user
+    )
     try:
-        # Extract filename from s3_key
-        filename = request.s3_key.split("/")[-1]
+        # Verify the actual object independently of the signed form.
+        metadata = await storage_fs.aget_file_metadata(request.s3_key)
+        if not metadata or metadata.get("size") is None:
+            raise HTTPException(400, "Uploaded document not found")
+        if metadata["size"] > MAX_FILE_SIZE_BYTES:
+            raise HTTPException(413, "Document exceeds the 5 MB limit")
 
         # Create document record with the specific UUID from upload
         document = await db_client.create_document(
             organization_id=user.selected_organization_id,
             created_by=user.id,
             filename=filename,
-            file_size_bytes=0,  # Will be updated by background task
+            file_size_bytes=metadata["size"],
             file_hash="",  # Will be computed by background task
             mime_type="application/octet-stream",  # Will be detected by background task
             custom_metadata={"s3_key": request.s3_key},
@@ -273,7 +224,7 @@ async def process_document(
             id=document.id,
             document_uuid=request.document_uuid,
             filename=filename,
-            file_size_bytes=0,
+            file_size_bytes=document.file_size_bytes,
             file_hash="",
             mime_type="application/octet-stream",
             processing_status="pending",
@@ -402,6 +353,7 @@ async def get_document_content(
     if not document:
         raise HTTPException(status_code=404, detail="Document not found")
 
+    await record_access(user, "document", [document_uuid])
     try:
         content = await read_document_content(document)
     except DocumentNotEditableError as exc:
@@ -447,6 +399,9 @@ async def save_document_content(
     if not document:
         raise HTTPException(status_code=404, detail="Document not found")
 
+    await account_policy.consume(
+        "knowledge_base.write", user.selected_organization_id, user=user
+    )
     try:
         updated = await update_document_content(
             document,
@@ -625,6 +580,7 @@ async def search_chunks(
             for r in results
         ]
 
+        await record_access(user, "document_chunk", [chunk.id for chunk in chunks])
         return ChunkSearchResponseSchema(
             chunks=chunks,
             query=request.query,

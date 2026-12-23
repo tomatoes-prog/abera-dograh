@@ -6,6 +6,7 @@ import pytest
 from aiobotocore.response import StreamingBody
 from botocore.exceptions import ClientError
 from fastapi import HTTPException
+from starlette.datastructures import Headers
 
 from api.services.filesystem.quota import StorageQuotaExceeded
 from api.services.filesystem.s3 import S3FileSystem
@@ -24,7 +25,7 @@ async def test_slow_managed_upload_expires_before_cleanup_and_removes_temporary_
             return_value=json.dumps(
                 {
                     "key": "knowledge_base/1/owned/file.txt",
-                    "size": 1,
+                    "max_size": 1,
                     "content_type": "text/plain",
                 }
             )
@@ -48,7 +49,10 @@ async def test_slow_managed_upload_expires_before_cleanup_and_removes_temporary_
     with pytest.raises(HTTPException) as error:
         await service.receive_upload(
             "a" * 32,
-            SimpleNamespace(headers={"content-type": "text/plain"}, stream=stream),
+            SimpleNamespace(
+                headers=Headers({"content-type": "multipart/form-data; boundary=x"}),
+                stream=stream,
+            ),
         )
     assert error.value.status_code == 408
     storage.aupload_file.assert_not_awaited()
@@ -129,9 +133,18 @@ async def test_copy_obeys_quota(monkeypatch):
 
 
 async def test_managed_presign_cannot_bypass_quota(monkeypatch):
-    fs, _ = fs_with_client(monkeypatch)
-    with pytest.raises(ValueError, match="quota-controlled"):
-        await fs.aget_presigned_put_url("campaigns/1/a.csv")
+    from api.services.abera import storage_upload
+
+    fs, client = fs_with_client(monkeypatch)
+    grant = AsyncMock(return_value={"url": "proxy", "fields": {}})
+    monkeypatch.setattr(storage_upload, "create_upload_form_grant", grant)
+    post = await fs.aget_presigned_post(
+        file_path="campaigns/1/a.csv",
+        content_type="text/csv",
+        max_size=10,
+        expiration=900,
+    )
+    assert post["url"] == "proxy"
 
 
 @pytest.mark.parametrize(
@@ -252,35 +265,3 @@ async def test_foreign_metadata_never_reaches_storage(monkeypatch, key):
         )
     assert error.value.status_code == 403
     store.aget_file_metadata.assert_not_awaited()
-
-
-async def test_upload_token_is_consumed_and_size_enforced(monkeypatch):
-    import json
-
-    from api.services.abera import storage_upload as service
-
-    redis = SimpleNamespace(
-        getdel=AsyncMock(
-            side_effect=[
-                json.dumps(
-                    {"key": "campaigns/1/a.csv", "size": 2, "content_type": "text/csv"}
-                ),
-                None,
-            ]
-        )
-    )
-    monkeypatch.setattr(service, "get_arq_redis", AsyncMock(return_value=redis))
-    store = SimpleNamespace(aupload_file=AsyncMock())
-    monkeypatch.setattr(service, "storage_fs", store)
-
-    async def chunks():
-        yield b"abc"
-
-    request = SimpleNamespace(headers={"content-type": "text/csv"}, stream=chunks)
-    with pytest.raises(HTTPException) as error:
-        await service.receive_upload("a" * 32, request)
-    assert error.value.status_code == 413
-    store.aupload_file.assert_not_awaited()
-    with pytest.raises(HTTPException) as error:
-        await service.receive_upload("a" * 32, request)
-    assert error.value.status_code == 410

@@ -25,6 +25,12 @@ async def test_file_backed_recordings_upload_without_byte_copy(monkeypatch):
         workflow_run_artifacts.db_client, "update_workflow_run", update_run
     )
 
+    monkeypatch.setattr(
+        workflow_run_artifacts.db_client,
+        "get_organization_id_by_workflow_run_id",
+        AsyncMock(return_value=7),
+    )
+
     await workflow_run_artifacts.upload_workflow_run_artifacts(
         88,
         mixed_audio_path="/tmp/mixed.wav",
@@ -33,9 +39,15 @@ async def test_file_backed_recordings_upload_without_byte_copy(monkeypatch):
     )
 
     assert filesystem.aupload_file.await_count == 3
-    filesystem.aupload_file.assert_any_await("/tmp/mixed.wav", "recordings/88.wav")
-    filesystem.aupload_file.assert_any_await("/tmp/user.wav", "recordings/88/user.wav")
-    filesystem.aupload_file.assert_any_await("/tmp/bot.wav", "recordings/88/bot.wav")
+    filesystem.aupload_file.assert_any_await(
+        "/tmp/mixed.wav", "workflow-runs/7/88/mixed.wav"
+    )
+    filesystem.aupload_file.assert_any_await(
+        "/tmp/user.wav", "workflow-runs/7/88/user.wav"
+    )
+    filesystem.aupload_file.assert_any_await(
+        "/tmp/bot.wav", "workflow-runs/7/88/bot.wav"
+    )
     filesystem.acreate_file_from_bytes.assert_not_awaited()
     assert update_run.await_args.kwargs["extra"]["recordings"].keys() == {
         "mixed",

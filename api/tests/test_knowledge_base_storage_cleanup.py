@@ -46,7 +46,7 @@ async def document(client):
         custom_metadata={"s3_key": key},
         retrieval_mode="full_document",
     )
-    await client.update_document_full_text(doc.id, "privado")
+    await client.update_document_full_text(doc.id, "privado", organization_id=org)
     return doc, key
 
 
@@ -80,8 +80,12 @@ async def test_deleted_document_releases_local_bytes_and_cannot_be_resurrected(
     assert not (tmp_path / key).exists()
     saved = await intent(db_session, key)
     assert saved.state == "purged" and saved.purged_at and saved.object_key == ""
-    await db_session.update_document_full_text(doc.id, "late provider response")
-    await db_session.update_document_status(doc.id, "completed", total_chunks=1)
+    await db_session.update_document_full_text(
+        doc.id, "late provider response", organization_id=doc.organization_id
+    )
+    await db_session.update_document_status(
+        doc.id, "completed", organization_id=doc.organization_id, total_chunks=1
+    )
     chunks = [
         KnowledgeBaseChunkModel(
             document_id=doc.id,

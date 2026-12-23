@@ -60,7 +60,7 @@ PUBLIC_ROUTES = {
     ("GET", f"{API}/user/configurations/defaults"),
     ("GET", f"{API}/workflow/templates"),
     # Guarded by its signed upload token; no account is involved.
-    ("PUT", f"{API}/s3/managed-upload/{{token}}"),
+    ("POST", f"{API}/s3/managed-upload/{{token}}"),
 }
 
 

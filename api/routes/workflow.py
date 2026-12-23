@@ -29,6 +29,7 @@ from api.schemas.prompt_preview import (
     PromptReplayRequest,
     PromptReplayResponse,
 )
+from api.schemas.storage import UploadForm
 from api.schemas.workflow import (
     WorkflowLayoutRequest,
     WorkflowLayoutResponse,
@@ -36,6 +37,7 @@ from api.schemas.workflow import (
 )
 from api.schemas.workflow_configurations import WorkflowConfigurationDefaults
 from api.sdk_expose import sdk_expose
+from api.services import account_policy
 from api.services.authz.context import (
     AuthContext,
     ensure_permission,
@@ -52,10 +54,13 @@ from api.services.configuration.masking import (
     mask_workflow_definition,
     merge_workflow_api_keys,
 )
+from api.services.content_access import record_access, record_runs
+from api.services.direct_uploads import create_upload_form
 from api.services.model_services.workflow_generation import generate_workflow
 from api.services.posthog_tenant import capture_tenant_event
 from api.services.reports import generate_workflow_report_csv
 from api.services.storage import storage_fs
+from api.services.upload_limits import AMBIENT_NOISE
 from api.services.workflow.configuration_policy import (
     ExternalPBXConfigurationDisabledError,
     WorkflowConfigurationNotFoundError,
@@ -105,6 +110,7 @@ from api.utils.recording_artifacts import (
     get_recording_storage_key,
     has_recording_track,
 )
+from api.utils.storage_keys import is_plain_filename
 from api.utils.url_security import hosted
 
 router = APIRouter(prefix="/workflow")
@@ -583,6 +589,9 @@ async def create_workflow(
         except TriggerPathConflictError as e:
             raise _trigger_conflict_http_exception(workflow_definition, e.trigger_paths)
 
+    await account_policy.consume(
+        "workflow.create", user.selected_organization_id, user=user
+    )
     workflow = await db_client.create_workflow(
         request.name,
         workflow_definition,
@@ -644,6 +653,9 @@ async def create_workflow_from_template(
     Raises:
         HTTPException: If the configured provider cannot generate a valid draft
     """
+    await account_policy.consume(
+        "workflow.create", user.selected_organization_id, user=user
+    )
     try:
         if not user.selected_organization_id:
             raise HTTPException(status_code=400, detail="No organization selected")
@@ -1537,6 +1549,7 @@ async def duplicate_workflow_endpoint(
     """Duplicate a workflow including its definition, configuration, recordings, and triggers."""
     try:
         workflow = await duplicate_workflow(
+            actor=user,
             workflow_id=workflow_id,
             organization_id=user.selected_organization_id,
             user_id=user.id,
@@ -1576,6 +1589,8 @@ async def duplicate_workflow_endpoint(
         raise _validation_errors_http_exception(e.errors) from e
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Error duplicating workflow {workflow_id}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
@@ -1659,9 +1674,10 @@ async def get_workflow_run(
     run = await db_client.get_workflow_run(
         run_id, organization_id=user.selected_organization_id
     )
-    if not run:
+    if not run or run.workflow_id != workflow_id:
         raise HTTPException(status_code=404, detail="Workflow run not found")
 
+    await record_runs(user, context, [run])
     public_access_token = run.public_access_token
     user_recording_url = get_recording_storage_key(run.extra, "user")
     bot_recording_url = get_recording_storage_key(run.extra, "bot")
@@ -1780,6 +1796,7 @@ async def get_workflow_runs(
 
     total_pages = (total_count + limit - 1) // limit
 
+    await record_runs(user, context, runs)
     return WorkflowRunsResponse(
         runs=await redact_runs(runs, context),
         total_count=total_count,
@@ -1810,6 +1827,7 @@ async def download_workflow_report(
             status_code=404, detail=f"Workflow with id {workflow_id} not found"
         )
 
+    await record_access(user, "workflow", [workflow_id], action="export")
     output, filename = await generate_workflow_report_csv(
         workflow_id, start_date=start_date, end_date=end_date
     )
@@ -1884,6 +1902,9 @@ async def duplicate_workflow_template(
         except TriggerPathConflictError as e:
             raise HTTPException(status_code=409, detail=str(e))
 
+    await account_policy.consume(
+        "workflow.create", user.selected_organization_id, user=user
+    )
     workflow = await db_client.create_workflow(
         request.workflow_name,
         workflow_def,
@@ -1923,11 +1944,12 @@ class AmbientNoiseUploadRequest(BaseModel):
     workflow_id: int
     filename: str
     mime_type: str = "audio/wav"
-    file_size: int = Field(..., gt=0, le=10_485_760, description="Max 10MB")
+    file_size: int = Field(
+        ..., gt=0, le=AMBIENT_NOISE.max_bytes, description="Max 10MB"
+    )
 
 
-class AmbientNoiseUploadResponse(BaseModel):
-    upload_url: str
+class AmbientNoiseUploadResponse(UploadForm):
     storage_key: str
     storage_backend: str
 
@@ -1935,13 +1957,13 @@ class AmbientNoiseUploadResponse(BaseModel):
 @router.post(
     "/ambient-noise/upload-url",
     response_model=AmbientNoiseUploadResponse,
-    summary="Get a presigned URL to upload a custom ambient noise audio file",
+    summary="Get a signed POST form for ambient audio",
 )
 async def get_ambient_noise_upload_url(
     request: AmbientNoiseUploadRequest,
     user=Depends(require(Perm.WORKFLOWS_WRITE)),
 ):
-    """Generate a presigned PUT URL for uploading a custom ambient noise file."""
+    """Upload a custom ambient noise file with the returned POST form."""
     # Verify user owns this workflow
     workflow = await db_client.get_workflow(
         request.workflow_id, organization_id=user.selected_organization_id
@@ -1949,32 +1971,23 @@ async def get_ambient_noise_upload_url(
     if not workflow:
         raise HTTPException(status_code=404, detail="Workflow not found")
 
+    if not is_plain_filename(request.filename):
+        raise HTTPException(400, "Invalid filename")
     sanitized = re.sub(r"[^a-zA-Z0-9._-]", "_", request.filename)
     storage_key = (
         f"ambient-noise/{user.selected_organization_id}"
         f"/{request.workflow_id}/{uuid.uuid4()}_{sanitized}"
     )
 
-    from api.constants import DEPLOYMENT_MODE
-
-    if DEPLOYMENT_MODE == "abera":
-        from api.services.abera.storage_upload import create_upload_url
-
-        upload_url = await create_upload_url(
-            storage_key, request.file_size, request.mime_type
-        )
-    else:
-        upload_url = await storage_fs.aget_presigned_put_url(
-            file_path=storage_key,
-            expiration=1800,
-            content_type=request.mime_type,
-            max_size=request.file_size,
-        )
-    if not upload_url:
-        raise HTTPException(status_code=500, detail="Failed to generate upload URL")
-
+    form = await create_upload_form(
+        storage_fs,
+        organization_id=user.selected_organization_id,
+        key=storage_key,
+        content_type=request.mime_type,
+        file_size=request.file_size,
+    )
     return AmbientNoiseUploadResponse(
-        upload_url=upload_url,
+        **form.model_dump(),
         storage_key=storage_key,
         storage_backend=StorageBackend.get_current_backend().value,
     )

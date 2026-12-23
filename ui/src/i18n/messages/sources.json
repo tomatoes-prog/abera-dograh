@@ -3616,5 +3616,8 @@
   "Bought · {value0} credits/mo": "m85d236da5b3f",
   "Bought": "mc67941a4f76a",
   "Connect your organization's Langfuse project to view traces for new runs. Opening a trace requires access to that project.": "mc4935944232c",
-  "Failed to load telemetry credentials": "m484f32b2eb02"
+  "Failed to load telemetry credentials": "m484f32b2eb02",
+  "No phone numbers yet. Phone number rentals are coming soon.": "m6d89f57a85d6",
+  "Phone number rentals are coming soon.": "m24869172e97b",
+  "Got it": "m5ad3dbd1242a"
 }
