@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager, suppress
 from typing import Optional
 
 from fastapi import HTTPException
@@ -24,6 +25,7 @@ from api.schemas.workflow_configurations import (
 from api.services.call_concurrency import call_concurrency
 from api.services.configuration.options.google import GEMINI_LIVE_DUPLEX
 from api.services.configuration.registry import ServiceProviders
+from api.services.enterprise import enterprise
 from api.services.integrations import (
     IntegrationRuntimeContext,
     create_runtime_sessions,
@@ -41,6 +43,7 @@ from api.services.pipecat.agent_runtime_factory import (
     AgentGenerationCallbacks,
     AgentRuntimeFactory,
 )
+from api.services.pipecat.audio_bridge import CallAudioBridge
 from api.services.pipecat.audio_config import AudioConfig, create_audio_config
 from api.services.pipecat.audio_mixer import organization_ambient_noise_config
 from api.services.pipecat.call_opening import OpeningInputGate
@@ -100,7 +103,9 @@ from api.services.workflow.initial_context import (
     run_template_context,
 )
 from api.services.workflow.pipecat_engine import PipecatEngine
+from api.services.workflow.share_links import cap_call_seconds
 from api.services.workflow.workflow_graph import WorkflowGraph
+from api.services.workflow_run_failure import mark_workflow_run_failed
 from pipecat.audio.turn.smart_turn.base_smart_turn import SmartTurnParams
 from pipecat.audio.turn.smart_turn.local_smart_turn_v3 import LocalSmartTurnAnalyzerV3
 from pipecat.audio.vad.silero import SileroVADAnalyzer
@@ -341,6 +346,42 @@ def _create_realtime_user_turn_config(provider: str, model: str | None = None):
     return local_vad_turn_config(enable_interruptions=True)
 
 
+async def _renew_voice_deadline(run_id: int, organization_id: int) -> None:
+    # Normal short calls complete before the first write. The deadline also
+    # covers setup and drain time beyond the configured call duration.
+    while True:
+        await asyncio.sleep(600)
+        try:
+            await db_client.renew_voice_deadline(run_id, organization_id)
+        except Exception:
+            logger.exception(f"Could not renew voice deadline for run {run_id}")
+
+
+@asynccontextmanager
+async def _guard_voice_pipeline(run_id: int, organization_id: int, claimed: bool):
+    """Only the worker that won the start claim can report a setup failure."""
+    if not claimed:
+        yield
+        return
+
+    heartbeat = asyncio.create_task(_renew_voice_deadline(run_id, organization_id))
+    try:
+        yield
+    except (Exception, asyncio.CancelledError):
+        # on_pipeline_finished may already have committed a real outcome.
+        await mark_workflow_run_failed(
+            run_id,
+            "Voice pipeline stopped before completion",
+            organization_id=organization_id,
+            only_if_unfinished=True,
+        )
+        raise
+    finally:
+        heartbeat.cancel()
+        with suppress(asyncio.CancelledError):
+            await heartbeat
+
+
 async def run_pipeline_telephony(
     websocket,
     *,
@@ -429,24 +470,16 @@ async def _run_pipeline_telephony_impl(
     if workflow_run.workflow_id != workflow_id:
         raise HTTPException(status_code=400, detail="workflow_run_workflow_mismatch")
 
-    # Marked here, once the stream has started, rather than when the socket
-    # connects: some carriers open the socket while the callee is still
-    # ringing, and the status callback reads 'initialized' as "the pipeline
-    # never started" when deciding whether an unanswered call needs its
-    # post-call integrations. A lost claim still runs the pipeline, with the
-    # one exception handled below: a stream only starts on answer, so a
-    # terminal run here is normally an answered call whose hangup callback won
-    # the race, and pipeline finalization is what records its outcome and
-    # fires its webhooks.
-    if await db_client.mark_workflow_run_running(workflow_run_id, organization_id):
+    # Some carriers connect while ringing. Claim only when media starts.
+    # Recheck after a lost claim: a callback may already have closed the run.
+    claimed = await db_client.mark_workflow_run_running(
+        workflow_run_id, organization_id
+    )
+    if claimed:
         logger.info(
             f"[run {workflow_run_id}] Set workflow run state to 'running' for {provider_name} provider"
         )
     else:
-        # The one lost claim that must not run the pipeline: the call's
-        # completed callback closed the run as "agent never started" and has
-        # already fired its integrations. The call is over, and finalizing it
-        # a second time would report the same run twice.
         try:
             current_run = await db_client.get_workflow_run(
                 workflow_run_id, organization_id=organization_id
@@ -458,12 +491,18 @@ async def _run_pipeline_telephony_impl(
                 f"[run {workflow_run_id}] Could not re-read the run after a "
                 f"lost claim; starting the pipeline: {e}"
             )
-            current_run = None
+            current_run = workflow_run
         current_context = getattr(current_run, "gathered_context", None) or {}
-        if current_context.get("call_disposition") == AGENT_NOT_STARTED_DISPOSITION:
-            logger.warning(
-                f"[run {workflow_run_id}] Stream started after the call was "
-                f"closed as {AGENT_NOT_STARTED_DISPOSITION}; not starting the pipeline"
+        completion = (getattr(current_run, "extra", None) or {}).get(
+            "workflow_completion"
+        ) or {}
+        if (
+            getattr(current_run, "is_completed", False)
+            or current_context.get("call_disposition") == AGENT_NOT_STARTED_DISPOSITION
+            or completion.get("integrations_only") is True
+        ):
+            logger.info(
+                f"[run {workflow_run_id}] Late media after terminal notification, skipping pipeline"
             )
             return
         logger.info(
@@ -472,62 +511,63 @@ async def _run_pipeline_telephony_impl(
             f"pipeline anyway"
         )
 
-    telephony_configuration_id = None
-    if workflow_run.initial_context:
-        telephony_configuration_id = workflow_run.initial_context.get(
-            "telephony_configuration_id"
+    async with _guard_voice_pipeline(workflow_run_id, organization_id, claimed):
+        telephony_configuration_id = None
+        if workflow_run.initial_context:
+            telephony_configuration_id = workflow_run.initial_context.get(
+                "telephony_configuration_id"
+            )
+
+        # Resolve effective org config here so the transport can tune its
+        # bot-stopped-speaking fallback based on is_realtime; pass the resolved
+        # values into _run_pipeline so it doesn't fetch them again.
+        from api.services.configuration.run_model_configuration import (
+            get_effective_ai_model_configuration_for_run,
         )
 
-    # Resolve effective org config here so the transport can tune its
-    # bot-stopped-speaking fallback based on is_realtime; pass the resolved
-    # values into _run_pipeline so it doesn't fetch them again.
-    from api.services.configuration.run_model_configuration import (
-        get_effective_ai_model_configuration_for_run,
-    )
-
-    run_configs = workflow_run.definition.workflow_configurations or {}
-    user_config = await get_effective_ai_model_configuration_for_run(
-        organization_id=workflow.organization_id,
-        workflow_configurations=run_configs,
-        workflow_run=workflow_run,
-    )
-    is_realtime = bool(user_config.is_realtime and user_config.realtime is not None)
-
-    spec = telephony_registry.get(provider_name)
-    audio_config = create_audio_config(provider_name)
-
-    transport = await spec.transport_factory(
-        websocket,
-        workflow_run_id,
-        audio_config,
-        workflow.organization_id,
-        ambient_noise_config=ambient_noise_config,
-        telephony_configuration_id=telephony_configuration_id,
-        is_realtime=is_realtime,
-        **transport_kwargs,
-    )
-
-    try:
-        await _run_pipeline_impl(
-            transport,
-            workflow_id,
-            workflow_run_id,
-            # Attribution only — scoping is driven by organization_id below.
-            workflow.user_id,
-            audio_config=audio_config,
+        run_configs = workflow_run.definition.workflow_configurations or {}
+        user_config = await get_effective_ai_model_configuration_for_run(
+            organization_id=workflow.organization_id,
+            workflow_configurations=run_configs,
             workflow_run=workflow_run,
-            resolved_user_config=user_config,
-            organization_id=organization_id,
-            provider_call_id=call_id,
         )
-    except Exception as e:
-        # Closest layer to the failure and the only one with the traceback, so
-        # it owns the report; outer handlers see the mark and stay quiet.
-        logger.opt(exception=True).error(
-            f"[run {workflow_run_id}] Error in {provider_name} pipeline: {e}",
+        is_realtime = bool(user_config.is_realtime and user_config.realtime is not None)
+
+        spec = telephony_registry.get(provider_name)
+        audio_config = create_audio_config(provider_name)
+
+        transport = await spec.transport_factory(
+            websocket,
+            workflow_run_id,
+            audio_config,
+            workflow.organization_id,
+            ambient_noise_config=ambient_noise_config,
+            telephony_configuration_id=telephony_configuration_id,
+            is_realtime=is_realtime,
+            **transport_kwargs,
         )
-        mark_failure_reported(e)
-        raise
+
+        try:
+            await _run_pipeline_impl(
+                transport,
+                workflow_id,
+                workflow_run_id,
+                # Attribution only — scoping is driven by organization_id below.
+                workflow.user_id,
+                audio_config=audio_config,
+                workflow_run=workflow_run,
+                resolved_user_config=user_config,
+                organization_id=organization_id,
+                provider_call_id=call_id,
+            )
+        except Exception as e:
+            # Closest layer to the failure and the only one with the traceback, so
+            # it owns the report; outer handlers see the mark and stay quiet.
+            logger.opt(exception=True).error(
+                f"[run {workflow_run_id}] Error in {provider_name} pipeline: {e}",
+            )
+            mark_failure_reported(e)
+            raise
 
 
 async def run_pipeline_smallwebrtc(
@@ -584,12 +624,13 @@ async def _run_pipeline_smallwebrtc_impl(
     # Get workflow to extract all pipeline configurations.
     workflow = await db_client.get_workflow(workflow_id, **workflow_scope)
 
+    if not workflow:
+        raise HTTPException(status_code=404, detail="Workflow not found")
     # Set org context early so tasks created by the transport inherit it
-    if workflow:
-        set_current_org_id(workflow.organization_id)
+    set_current_org_id(workflow.organization_id)
 
     ambient_noise_config = None
-    if workflow and workflow.workflow_configurations:
+    if workflow.workflow_configurations:
         if "ambient_noise_configuration" in workflow.workflow_configurations:
             ambient_noise_config = organization_ambient_noise_config(
                 workflow.workflow_configurations["ambient_noise_configuration"],
@@ -615,35 +656,42 @@ async def _run_pipeline_smallwebrtc_impl(
             detail="workflow_run_workflow_mismatch",
         )
 
-    run_configs = (
-        (workflow_run.definition.workflow_configurations or {}) if workflow_run else {}
-    )
-    user_config = await get_effective_ai_model_configuration_for_run(
-        organization_id=workflow.organization_id if workflow else None,
-        workflow_configurations=run_configs,
-        workflow_run=workflow_run,
-    )
-    is_realtime = bool(user_config.is_realtime and user_config.realtime is not None)
+    # Compete with expiration under the same lock. An already claimed or
+    # expired browser run cannot start a second session.
+    if not await db_client.mark_workflow_run_running(
+        workflow_run_id, workflow.organization_id
+    ):
+        raise HTTPException(
+            status_code=409, detail="Workflow run is no longer available"
+        )
+    async with _guard_voice_pipeline(workflow_run_id, workflow.organization_id, True):
+        run_configs = workflow_run.definition.workflow_configurations or {}
+        user_config = await get_effective_ai_model_configuration_for_run(
+            organization_id=workflow.organization_id,
+            workflow_configurations=run_configs,
+            workflow_run=workflow_run,
+        )
+        is_realtime = bool(user_config.is_realtime and user_config.realtime is not None)
 
-    transport = await create_webrtc_transport(
-        webrtc_connection,
-        workflow_run_id,
-        audio_config,
-        ambient_noise_config,
-        is_realtime=is_realtime,
-    )
-    await _run_pipeline_impl(
-        transport,
-        workflow_id,
-        workflow_run_id,
-        user_id,
-        call_context_vars=call_context_vars,
-        audio_config=audio_config,
-        user_provider_id=user_provider_id,
-        workflow_run=workflow_run,
-        resolved_user_config=user_config,
-        organization_id=organization_id,
-    )
+        transport = await create_webrtc_transport(
+            webrtc_connection,
+            workflow_run_id,
+            audio_config,
+            ambient_noise_config,
+            is_realtime=is_realtime,
+        )
+        await _run_pipeline_impl(
+            transport,
+            workflow_id,
+            workflow_run_id,
+            user_id,
+            call_context_vars=call_context_vars,
+            audio_config=audio_config,
+            user_provider_id=user_provider_id,
+            workflow_run=workflow_run,
+            resolved_user_config=user_config,
+            organization_id=organization_id,
+        )
 
 
 async def _run_pipeline(
@@ -1124,7 +1172,9 @@ async def _run_pipeline_impl(
 
     # One call monitor owns user-idle, response and duration limits in both shapes.
     call_monitor_processor = engine.call_monitor
-    call_monitor_processor.max_call_duration_seconds = max_call_duration_seconds
+    call_monitor_processor.max_call_duration_seconds = cap_call_seconds(
+        max_call_duration_seconds, workflow_run.annotations
+    )
     call_monitor_processor.bind_user(
         user_context_aggregator, idle_timeout=max_user_idle_timeout
     )
@@ -1164,6 +1214,20 @@ async def _run_pipeline_impl(
                 pipeline_sample_rate=audio_config.pipeline_sample_rate,
             )
         )
+
+    # Share one media bridge per call so all consumers use the same peer slot.
+    # Only standard voice calls with an audio consumer need a bridge.
+    audio_bridge = None
+    call_observer = None
+    create_observer = enterprise().create_call_observer
+    if create_observer and not is_realtime:
+        try:
+            audio_bridge = CallAudioBridge(transport)
+            call_observer = create_observer(audio_bridge, engine, audio_buffer)
+        except Exception:  # noqa: BLE001 - Optional monitoring must not block call setup.
+            logger.exception(
+                "Could not create call observer for run {}", workflow_run_id
+            )
 
     # Build the pipeline
     if is_realtime:
@@ -1209,6 +1273,7 @@ async def _run_pipeline_impl(
             termination_funnel,
             answer_supervisor=answer_supervisor,
             opening_input=engine.opening.input_gate,
+            input_gate=call_observer.input_gate if call_observer else None,
         )
 
     # Create pipeline task with audio configuration
@@ -1452,6 +1517,33 @@ async def _run_pipeline_impl(
 
     register_audio_data_handler(audio_buffer, workflow_run_id, in_memory_audio_buffer)
 
+    stop_observer = None
+
+    def stop_call_observer(*_):
+        nonlocal stop_observer
+        stop, stop_observer = stop_observer, None
+        if stop:
+            try:
+                stop()
+            except Exception:  # noqa: BLE001 - Call cleanup must still run.
+                logger.exception(
+                    "Could not stop call observer for run {}", workflow_run_id
+                )
+
+    if call_observer and audio_bridge:
+        try:
+            task.add_observer(audio_bridge)
+            stop_observer = call_observer.start(
+                workflow, workflow_run, feedback_observer
+            )
+            # Stop advertising a call when its media ends. The runner stays
+            # registered for deploy draining until artifact uploads finish.
+            task.add_event_handler("on_pipeline_finished", stop_call_observer)
+        except Exception:  # noqa: BLE001 - Keep the call live if monitoring is unavailable.
+            logger.exception(
+                "Could not attach call observer for run {}", workflow_run_id
+            )
+
     try:
         with voice_tracker:
             await run_worker_runner(worker_runner, task)
@@ -1459,6 +1551,8 @@ async def _run_pipeline_impl(
     except asyncio.CancelledError:
         logger.warning("Received CancelledError in _run_pipeline")
     finally:
+        # Startup failures and cancellation can bypass on_pipeline_finished.
+        stop_call_observer()
         if voice_meter is not None:
             await voice_meter.finish()
         if history_compactor is not None:

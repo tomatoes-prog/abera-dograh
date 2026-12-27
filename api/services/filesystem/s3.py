@@ -62,7 +62,7 @@ class S3FileSystem(BaseFileSystem):
             )
         self.region_name = region_name
         self.endpoint_url = endpoint_url
-        self.public_endpoint_url = public_endpoint_url
+        self.public_endpoint_url = public_endpoint_url or endpoint_url
         self.session = aioboto3.Session()
 
         # Build a botocore Config only when an override is requested so that the
@@ -148,18 +148,16 @@ class S3FileSystem(BaseFileSystem):
                 raise ValueError("El inventario no avanzó.")
         return rows, next_cursor
 
-    def _client_kwargs(self, *, for_presigning: bool = False) -> Dict[str, Any]:
+    def _client_kwargs(self, *, public: bool = False) -> dict[str, Any]:
         """Common kwargs for every ``session.client("s3", ...)`` call.
 
         Only includes ``endpoint_url`` / ``config`` when configured, so default
         deployments behave exactly as before.
         """
         kwargs: Dict[str, Any] = {"region_name": self.region_name}
-        endpoint_url = (
-            self.public_endpoint_url if for_presigning else None
-        ) or self.endpoint_url
-        if endpoint_url:
-            kwargs["endpoint_url"] = endpoint_url
+        endpoint = (self.public_endpoint_url if public else None) or self.endpoint_url
+        if endpoint:
+            kwargs["endpoint_url"] = endpoint
         if self._config is not None:
             kwargs["config"] = self._config
         return kwargs
@@ -239,9 +237,9 @@ class S3FileSystem(BaseFileSystem):
         disposition on the response.
         """
         try:
-            async with self.session.client(
-                "s3", **self._client_kwargs(for_presigning=not use_internal_endpoint)
-            ) as s3_client:
+            # SigV4 includes the host, so sign against the destination directly.
+            kwargs = self._client_kwargs(public=not use_internal_endpoint)
+            async with self.session.client("s3", **kwargs) as s3_client:
                 params = {"Bucket": self.bucket_name, "Key": self._key(file_path)}
 
                 # Make artifacts viewable inline in the browser when requested
@@ -307,7 +305,7 @@ class S3FileSystem(BaseFileSystem):
                 file_path, content_type, max_size, expiration
             )
         async with self.session.client(
-            "s3", **self._client_kwargs(for_presigning=True)
+            "s3", **self._client_kwargs(public=True)
         ) as s3_client:
             return await s3_client.generate_presigned_post(
                 Bucket=self.bucket_name,

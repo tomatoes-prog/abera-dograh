@@ -1,6 +1,5 @@
 "use client";
 
-import { type CurrentUser, useStackApp } from "@stackframe/stack";
 import Link from "next/link";
 import { Suspense, useEffect } from "react";
 
@@ -13,19 +12,7 @@ import { useAuth } from "@/lib/auth";
 import { accountProfile } from "@/lib/auth/profile";
 
 import { PasswordForm } from "./PasswordForm";
-
-function StackPasswordSettings({ user }: { user: CurrentUser }) {
-    const copy = useCopy();
-    const project = useStackApp().useProject();
-    const channels = user.useContactChannels();
-    const email = channels.find(channel => channel.type === "email" && channel.usedForAuth);
-    if (!project.config.credentialEnabled || !email) {
-        return <p className="text-sm text-muted-foreground">
-            {copy("Password sign-in is unavailable for this account. Continue using your usual sign-in method.")}
-        </p>;
-    }
-    return <PasswordForm email={email.value} hasPassword={user.hasPassword} />;
-}
+import { StackSignInSettings } from "./StackSignInSettings";
 
 export default function AccountSettingsPage() {
     const copy = useCopy();
@@ -58,19 +45,15 @@ export default function AccountSettingsPage() {
                 {stackUser && email && !stackUser.primaryEmailVerified && <VerifyEmail user={stackUser} />}
             </PageSection>
 
-            <PageSection
-                title={copy("Password")}
-                key={user.id}
-                description={!stackUser ? copy("Changing your password signs you out on other devices.") : undefined}
-            >
-                {stackUser ? (
-                    <Suspense fallback={<SpinLoader inline label={copy("Loading password settings…")} />}>
-                        <StackPasswordSettings user={stackUser} />
-                    </Suspense>
-                ) : (
+            {stackUser ? (
+                <Suspense key={user.id} fallback={<SpinLoader inline label={copy("Loading sign-in settings…")} />}>
+                    <StackSignInSettings user={stackUser} />
+                </Suspense>
+            ) : (
+                <PageSection title={copy("Password")} key={user.id} description={copy("Changing your password signs you out on other devices.")}>
                     <PasswordForm email={email} hasPassword />
-                )}
-            </PageSection>
+                </PageSection>
+            )}
 
             <Link href="/workspace" className="inline-block text-sm font-medium underline-offset-4 hover:underline">
                 {copy("Manage workspaces")}

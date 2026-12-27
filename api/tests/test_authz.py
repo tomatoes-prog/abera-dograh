@@ -303,6 +303,17 @@ async def test_viewer_gets_metadata_only():
     assert RUN["transcript_url"] == "transcripts/5.txt"
 
 
+async def test_viewer_sees_share_source_without_private_label_or_other_annotations():
+    annotations = {
+        "embed": {"source": "share_link", "link_name": "Private", "link_id": 17},
+        "note": "Private note",
+    }
+    run = WorkflowRunResponseSchema.model_validate({**RUN, "annotations": annotations})
+    visible = await redact_run(run, _context("viewer"))
+    assert visible.annotations == {"embed": {"source": "share_link"}}
+    assert run.annotations == annotations
+
+
 async def test_redaction_works_on_response_models():
     model = WorkflowRunResponseSchema.model_validate(RUN)
     [redacted] = await redact_runs([model], _context("viewer"))
@@ -321,3 +332,30 @@ async def test_redaction_works_on_response_models():
 async def test_redaction_tolerates_runs_without_content():
     bare = {"id": 1, "gathered_context": None, "initial_context": None}
     assert await redact_run(bare, _context("viewer")) == bare
+
+
+@pytest.mark.parametrize(
+    ("headers", "protocols", "expected"),
+    [
+        ([], ["dograh.bearer", "browser-token"], ("Bearer browser-token", None)),
+        ([(b"x-api-key", b"server-key")], [], (None, "server-key")),
+    ],
+)
+async def test_websocket_credentials_outside_url(
+    monkeypatch, headers, protocols, expected
+):
+    from unittest.mock import AsyncMock
+
+    from fastapi import WebSocket
+
+    from api.services.auth import depends
+
+    authenticate = AsyncMock()
+    monkeypatch.setattr(depends, "get_user", authenticate)
+    ws = WebSocket(
+        {"type": "websocket", "headers": headers, "subprotocols": protocols},
+        AsyncMock(),
+        AsyncMock(),
+    )
+    await depends.get_user_ws(ws, token=None, api_key=None)
+    authenticate.assert_awaited_once_with(*expected)

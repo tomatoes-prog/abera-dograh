@@ -8,8 +8,8 @@ from urllib.parse import urlparse
 
 from api.constants import (
     DEPLOYMENT_MODE,
+    DUE_JOB_SWEEP_INTERVAL_MINUTES,
     REDIS_URL,
-    TEXT_CHAT_INACTIVITY_SWEEP_INTERVAL_MINUTES,
 )
 
 # Setup logging - this is now idempotent and safe to call multiple times
@@ -93,6 +93,7 @@ from api.tasks.text_chat_inactivity import (
     complete_inactive_text_chat_session,
     sweep_inactive_text_chat_sessions,
 )
+from api.tasks.voice_recovery import sweep_abandoned_voice_runs
 from api.tasks.webhook_delivery import deliver_webhook, sweep_webhook_deliveries
 from api.tasks.workflow_builder import (
     process_builder_run,
@@ -170,6 +171,25 @@ async def shutdown(ctx: dict) -> None:
                 await heartbeat
 
 
+async def sweep_due_jobs(ctx):
+    """Re-enqueue due webhooks and inactive chats on the same five-minute tick.
+
+    Each queue keeps its own query, cursor and job IDs. Wait for both before
+    surfacing errors to ARQ so one failed queue cannot cancel the other.
+    """
+    results = await asyncio.gather(
+        sweep_webhook_deliveries(ctx),
+        sweep_inactive_text_chat_sessions(ctx),
+        return_exceptions=True,
+    )
+    for result in results:
+        if isinstance(result, asyncio.CancelledError):
+            raise result
+    errors = [result for result in results if isinstance(result, Exception)]
+    if errors:
+        raise ExceptionGroup("Failed to enqueue due jobs", errors)
+
+
 class WorkerSettings:
     if DEPLOYMENT_MODE == "abera":
         from api.services.abera.readiness import WORKER_HEALTH_KEY
@@ -218,24 +238,22 @@ class WorkerSettings:
         cron(sweep_builder_runs, minute=set(range(60)), second=45, run_at_startup=True),
         cron(sweep_builder_checkpoints, hour=3, minute=20),
         cron(
+            sweep_abandoned_voice_runs,
+            minute=set(range(0, 60, 5)),
+            second=20,
+            timeout=150,
+        ),
+        cron(
             sweep_workflow_completions,
             minute=set(range(0, 60, 15)),
             second=15,
             run_at_startup=True,
         ),
-        # Safety net for webhook deliveries whose ARQ job was lost (worker
-        # restart / Redis flush): re-enqueue any pending delivery that is overdue.
         cron(
-            sweep_webhook_deliveries,
-            minute=set(range(0, 60, 5)),
-            second=0,
-            run_at_startup=True,
-        ),
-        # Text chats do not have a transport disconnect callback. Close stale
-        # sessions so their transcript and completion integrations are finalized.
-        cron(
-            sweep_inactive_text_chat_sessions,
-            minute=set(range(0, 60, TEXT_CHAT_INACTIVITY_SWEEP_INTERVAL_MINUTES)),
+            sweep_due_jobs,
+            minute=set(range(0, 60, DUE_JOB_SWEEP_INTERVAL_MINUTES)),
+            # Preserve the chat sweep's tick across deployment. Its maximum
+            # timeout leaves exactly one interval within the lookback window.
             second=30,
             run_at_startup=True,
         ),

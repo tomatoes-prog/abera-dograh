@@ -8,7 +8,7 @@ The ARI WebSocket event listener runs as a separate process (ari_manager.py).
 import json
 import uuid
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import aiohttp
 from fastapi import HTTPException
@@ -164,7 +164,14 @@ class ARIProvider(TelephonyProvider):
                             detail=f"Failed to create ARI channel: {response_text}",
                         )
 
-                    response_data = json.loads(response_text)
+                    # Asterisk accepted the channel ID we reserved before POST.
+                    # Missing optional metadata must not lose that binding.
+                    try:
+                        response_data = json.loads(response_text)
+                    except json.JSONDecodeError:
+                        response_data = {}
+                    if not isinstance(response_data, dict):
+                        response_data = {}
 
                     logger.info(
                         f"[ARI] Channel created: {channel_id} "
@@ -184,6 +191,16 @@ class ARIProvider(TelephonyProvider):
             except BlockedOutboundDestination:
                 await unregister_channel(channel_id, self.configuration_id)
                 raise
+
+    async def call_has_ended(self, call_id: str) -> bool:
+        if not self.validate_config():
+            return False
+        url = f"{self.base_url}/channels/{quote(call_id, safe='')}"
+        async with user_aiohttp_session() as session:
+            async with session.get(
+                url, auth=self._get_auth(), allow_redirects=False
+            ) as response:
+                return response.status == 404
 
     async def get_call_status(self, call_id: str) -> Dict[str, Any]:
         """Get channel status from ARI."""

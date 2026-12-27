@@ -66,6 +66,18 @@ export interface WorkflowRunsTableProps {
     emptyMessage?: string;
 }
 
+function ShareSource({ run }: { run: WorkflowRunResponseSchema }) {
+    const copy = useCopy();
+    const embed = run.annotations?.embed;
+    if (!embed || typeof embed !== "object" || !("source" in embed) || embed.source !== "share_link") return null;
+    const name = "link_name" in embed && typeof embed.link_name === "string" ? embed.link_name : undefined;
+    return (
+        <div className="mt-1 max-w-48 truncate text-xs text-muted-foreground" title={name}>
+            {name ? copy("Share · {value0}", {value0: name}) : copy("Shared link")}
+        </div>
+    );
+}
+
 export function WorkflowRunsTable({
     runs,
     loading,
@@ -197,6 +209,7 @@ export function WorkflowRunsTable({
                                             </TableCell>
                                             <TableCell>
                                                 <CallTypeCell mode={run.mode} callType={run.call_type} />
+                                                <ShareSource run={run} />
                                             </TableCell>
                                             <TableCell className="text-sm">
                                                 {typeof run.cost_info?.call_duration_seconds === 'number'

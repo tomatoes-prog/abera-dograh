@@ -140,5 +140,11 @@
   "{{initial_context.state}}",
   "{{initial_context.transfer_destination}}",
   "{{variable_name}}",
-  "”"
+  "”",
+  "Variable",
+  "Variable {value0}",
+  "editor",
+  "min",
+  "{value0} variable · ",
+  "{value0} variables · "
 ]

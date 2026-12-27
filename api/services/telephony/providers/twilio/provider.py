@@ -5,6 +5,7 @@ Twilio implementation of the TelephonyProvider interface.
 import asyncio
 import json
 import re
+import time
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 import aiohttp
@@ -17,13 +18,22 @@ from api.errors.failure import redact_failure_message
 from api.services.telephony import ws_auth
 from api.services.telephony.base import (
     CallInitiationResult,
+    CallInitiationUncertainError,
+    CarrierCallRecord,
     NormalizedInboundData,
     ProviderPhoneNumberLookupError,
     ProviderSyncResult,
     TelephonyProvider,
+    attempt_callback_url,
 )
 from api.services.telephony.providers.twilio.introduction import introduction_urls
+from api.services.telephony.providers.twilio.strategies import TwilioHangupStrategy
 from api.services.telephony.sip import first_sip_string, normalize_sip_headers
+from api.services.telephony.stream_start import (
+    StreamStartTimeout,
+    end_unstarted_run,
+    receive_handshake_frame,
+)
 from api.utils.common import get_backend_endpoints
 from api.utils.telephony_address import normalize_telephony_address
 
@@ -49,6 +59,7 @@ class TwilioProvider(TelephonyProvider):
     Accepts configuration and works the same regardless of OSS/SaaS mode.
     """
 
+    SUPPORTS_ATTEMPT_ID = True
     PROVIDER_NAME = WorkflowRunMode.TWILIO.value
     WEBHOOK_ENDPOINT = "twiml"
 
@@ -79,6 +90,8 @@ class TwilioProvider(TelephonyProvider):
         webhook_url: str,
         workflow_run_id: Optional[int] = None,
         from_number: Optional[str] = None,
+        *,
+        attempt_id: str | None = None,
         **kwargs: Any,
     ) -> CallInitiationResult:
         """
@@ -102,7 +115,7 @@ class TwilioProvider(TelephonyProvider):
             callback_url = f"{backend_endpoint}/api/v1/telephony/twilio/status-callback/{workflow_run_id}"
             data.update(
                 {
-                    "StatusCallback": callback_url,
+                    "StatusCallback": attempt_callback_url(callback_url, attempt_id),
                     "StatusCallbackEvent": [
                         "initiated",
                         "ringing",
@@ -127,6 +140,8 @@ class TwilioProvider(TelephonyProvider):
 
                 response_data = await response.json()
 
+                if not isinstance(response_data, dict) or not response_data.get("sid"):
+                    raise CallInitiationUncertainError("No call ID returned by Twilio")
                 return CallInitiationResult(
                     call_id=response_data["sid"],
                     status=response_data.get("status", "queued"),
@@ -134,6 +149,11 @@ class TwilioProvider(TelephonyProvider):
                     provider_metadata={"call_id": response_data["sid"]},
                     raw_response=response_data,
                 )
+
+    def parse_call_record(self, data: dict) -> CarrierCallRecord:
+        return CarrierCallRecord.from_status(
+            data.get("sid"), data.get("to"), data.get("status")
+        )
 
     async def get_call_status(self, call_id: str) -> Dict[str, Any]:
         """
@@ -280,9 +300,12 @@ class TwilioProvider(TelephonyProvider):
         """
         from api.services.pipecat.run_pipeline import run_pipeline_telephony
 
+        opened_at = time.monotonic()
         try:
             # Wait for "connected" event
-            first_msg = await websocket.receive_text()
+            first_msg = await receive_handshake_frame(
+                websocket, awaiting="connected", opened_at=opened_at
+            )
             msg = json.loads(first_msg)
 
             if msg.get("event") != "connected":
@@ -295,7 +318,9 @@ class TwilioProvider(TelephonyProvider):
             )
 
             # Wait for "start" event with stream details
-            start_msg = await websocket.receive_text()
+            start_msg = await receive_handshake_frame(
+                websocket, awaiting="start", opened_at=opened_at
+            )
             logger.debug(f"Received start message: {start_msg}")
 
             start_msg = json.loads(start_msg)
@@ -323,6 +348,20 @@ class TwilioProvider(TelephonyProvider):
                 transport_kwargs={"stream_sid": stream_sid, "call_sid": call_sid},
             )
 
+        except StreamStartTimeout as e:
+            await end_unstarted_run(
+                websocket,
+                workflow_run_id,
+                e,
+                provider=self.PROVIDER_NAME,
+                hang_up=lambda call_sid: TwilioHangupStrategy().execute_hangup(
+                    {
+                        "call_sid": call_sid,
+                        "account_sid": self.account_sid,
+                        "auth_token": self.auth_token,
+                    }
+                ),
+            )
         except Exception as e:
             logger.error(f"Error in Twilio WebSocket handler: {e}")
             raise
@@ -364,7 +403,7 @@ class TwilioProvider(TelephonyProvider):
         ):
             # Ensure AccountSid looks like Twilio (starts with AC, not a domain)
             account_sid = webhook_data.get("AccountSid", "")
-            if account_sid.startswith("AC") and not "." in account_sid:
+            if account_sid.startswith("AC") and "." not in account_sid:
                 return True
 
         return False
