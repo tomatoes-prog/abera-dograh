@@ -264,7 +264,7 @@ export const RecordingsDialog = ({
         if (ready.length === 0) return;
         if (!ttsProvider || !ttsModel || !ttsVoiceId) {
             setError(
-                copy("TTS configuration (provider, model, voice) must be set in your user configuration before uploading.")
+                copy("Choose a provider, model and voice in this agent’s model settings before uploading.")
             );
             return;
         }
@@ -381,7 +381,9 @@ export const RecordingsDialog = ({
                             </span>
                         </div>
                     ) : (
-                        <p className="text-xs text-destructive">{copy("No TTS configuration found. Set it in Model Configurations.")}</p>
+                        <p className="text-xs text-destructive">
+                            {copy("No TTS configuration found. Choose a voice provider in this agent’s model settings.")}
+                        </p>
                     )}
                 </div>
 

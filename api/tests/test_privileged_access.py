@@ -1,15 +1,13 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
-from uuid import uuid4
 
 import pytest
 from fastapi import HTTPException
 from loguru import logger
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from api.routes import public_download, s3_signed_url, superuser
+from api.routes import public_download, s3_signed_url
 from api.services.auth import depends
-from api.services.auth.stack_auth import StackAuthSessionError
 from api.services.authz.context import resolve_auth_context
 from api.utils import storage_keys
 
@@ -25,58 +23,6 @@ def audit_log():
         yield records
     finally:
         logger.remove(sink)
-
-
-@pytest.mark.parametrize("authorization", [None, "Bearer test"])
-async def test_platform_privileges_refuse_key_before_auth(monkeypatch, authorization):
-    authenticate = AsyncMock()
-    monkeypatch.setattr(depends, "get_user", authenticate)
-    with pytest.raises(HTTPException) as exc:
-        await depends.get_superuser(authorization, "workspace-key")
-    assert exc.value.status_code == 403
-    authenticate.assert_not_awaited()
-
-
-async def test_only_superuser_sessions_have_platform_privileges(monkeypatch):
-    user = SimpleNamespace(is_superuser=True)
-    monkeypatch.setattr(depends, "get_user", AsyncMock(return_value=user))
-    assert await depends.get_superuser("Bearer test") is user
-    user.is_superuser = False
-    with pytest.raises(HTTPException) as exc:
-        await depends.get_superuser("Bearer test")
-    assert exc.value.status_code == 403
-
-
-@pytest.mark.parametrize("success", [True, False])
-async def test_impersonation_records_actor_and_target_without_tokens(
-    monkeypatch, audit_log, success
-):
-    target = str(uuid4())
-    impersonate = AsyncMock(
-        return_value={
-            "access_token": "private-access",
-            "refresh_token": "private-refresh",
-        }
-    )
-    monkeypatch.setattr(superuser.stackauth, "impersonate", impersonate)
-    request = superuser.ImpersonateRequest(provider_user_id=target)
-    actor = SimpleNamespace(id=27)
-    if success:
-        assert (
-            await superuser.impersonate(request, actor)
-        ).access_token == "private-access"
-    else:
-        impersonate.side_effect = StackAuthSessionError("private-error")
-        with pytest.raises(HTTPException) as exc:
-            await superuser.impersonate(request, actor)
-        assert exc.value.status_code == 502
-    assert len(audit_log) == 1
-    event = audit_log[0]
-    assert event["security_event"] == "superuser_impersonation"
-    assert event["actor_user_id"] == 27
-    assert event["target_provider_id"] == target
-    assert event["outcome"] == ("issued" if success else "failed")
-    assert "private-" not in str(audit_log)
 
 
 async def test_key_keeps_its_own_workspace_even_for_platform_admin(
@@ -119,9 +65,6 @@ async def test_key_keeps_its_own_workspace_even_for_platform_admin(
     assert (
         await db.get_workflow_run_by_public_token(token)
     ).workflow.organization_id == other.id
-    runs, _ = await db.get_workflow_runs_for_superadmin()
-    assert next(r for r in runs if r["id"] == run.id)["organization_id"] == other.id
-
     user = await depends.get_user(x_api_key=secret)
     assert not user.is_superuser
     assert (await db.get_user_by_id(admin.id)).is_superuser

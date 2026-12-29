@@ -2407,16 +2407,6 @@ export type DefaultConfigurationsResponse = {
 };
 
 /**
- * DefaultModelConfigurationRequest
- */
-export type DefaultModelConfigurationRequest = {
-    /**
-     * Model Configuration Uuid
-     */
-    model_configuration_uuid: string;
-};
-
-/**
  * DefaultModelConfigurationResponse
  */
 export type DefaultModelConfigurationResponse = {
@@ -3290,6 +3280,10 @@ export type HealthResponse = {
      */
     edition: string;
     /**
+     * Updates Mode
+     */
+    updates_mode: string;
+    /**
      * Auth Provider
      */
     auth_provider: string;
@@ -3471,44 +3465,6 @@ export type HttpTransferResolverConfig = {
      * Parameters injected by Dograh from fixed values or workflow context templates.
      */
     preset_parameters?: Array<PresetToolParameter> | null;
-};
-
-/**
- * ImpersonateRequest
- *
- * Request payload for superadmin impersonation.
- *
- * ``provider_user_id``, ``user_id``, or ``email`` may be supplied. If more
- * than one is provided, ``provider_user_id`` takes precedence, followed by
- * ``user_id`` and then ``email``.
- */
-export type ImpersonateRequest = {
-    /**
-     * Provider User Id
-     */
-    provider_user_id?: string | null;
-    /**
-     * User Id
-     */
-    user_id?: number | null;
-    /**
-     * Email
-     */
-    email?: string | null;
-};
-
-/**
- * ImpersonateResponse
- */
-export type ImpersonateResponse = {
-    /**
-     * Refresh Token
-     */
-    refresh_token: string;
-    /**
-     * Access Token
-     */
-    access_token: string;
 };
 
 /**
@@ -4064,17 +4020,6 @@ export type MoveWorkflowToFolderRequest = {
 };
 
 /**
- * NamedModelConfigurationCreate
- */
-export type NamedModelConfigurationCreate = {
-    /**
-     * Name
-     */
-    name: string;
-    configuration: ModelConfigurationSpec;
-};
-
-/**
  * NamedModelConfigurationResponse
  */
 export type NamedModelConfigurationResponse = {
@@ -4095,21 +4040,6 @@ export type NamedModelConfigurationResponse = {
      * Is Active
      */
     is_active: boolean;
-};
-
-/**
- * NamedModelConfigurationUpdate
- */
-export type NamedModelConfigurationUpdate = {
-    /**
-     * Name
-     */
-    name?: string | null;
-    configuration?: ModelConfigurationSpec | null;
-    /**
-     * Revision
-     */
-    revision?: number | null;
 };
 
 /**
@@ -4316,6 +4246,14 @@ export type OnboardingState = {
      * Completed Actions
      */
     completed_actions?: Array<string>;
+    /**
+     * Updates Dismissed Through
+     */
+    updates_dismissed_through?: number;
+    /**
+     * Updates Seen Through
+     */
+    updates_seen_through?: number;
 };
 
 /**
@@ -4833,6 +4771,124 @@ export type ProcessDocumentRequestSchema = {
      * Retrieval mode: 'chunked' for vector search or 'full_document' for full text retrieval
      */
     retrieval_mode?: 'chunked' | 'full_document';
+};
+
+/**
+ * ProductUpdate
+ */
+export type ProductUpdate = {
+    /**
+     * Title
+     */
+    title: string;
+    /**
+     * Body
+     */
+    body: string;
+    /**
+     * Category
+     */
+    category: 'Feature' | 'Improvement' | 'Fix';
+    /**
+     * Docs Url
+     */
+    docs_url?: string | null;
+    /**
+     * Youtube Id
+     */
+    youtube_id?: string | null;
+    /**
+     * Audience
+     */
+    audience?: 'all' | 'cloud' | 'self_hosted';
+    /**
+     * Min Version
+     */
+    min_version?: string | null;
+    /**
+     * Required Feature
+     */
+    required_feature?: string | null;
+    /**
+     * Notify
+     */
+    notify?: boolean;
+    /**
+     * Id
+     */
+    id: number;
+    /**
+     * Published At
+     */
+    published_at: string;
+    /**
+     * Is New
+     */
+    is_new?: boolean;
+    /**
+     * Locked
+     */
+    locked?: boolean;
+};
+
+/**
+ * ProductUpdateAcknowledgement
+ */
+export type ProductUpdateAcknowledgement = {
+    /**
+     * Through Id
+     */
+    through_id: number;
+    /**
+     * Action
+     */
+    action: 'seen' | 'dismiss';
+};
+
+/**
+ * ProductUpdateFeed
+ */
+export type ProductUpdateFeed = {
+    /**
+     * Items
+     */
+    items: Array<ProductUpdate>;
+    /**
+     * Has More
+     */
+    has_more: boolean;
+    /**
+     * New Count
+     */
+    new_count: number;
+    /**
+     * Latest Unread Id
+     *
+     * Newest eligible unread post across all pages at the time of this response.
+     */
+    latest_unread_id?: number | null;
+};
+
+/**
+ * ProductUpdateStatus
+ */
+export type ProductUpdateStatus = {
+    /**
+     * New Count
+     */
+    new_count?: number;
+    /**
+     * Latest Id
+     */
+    latest_id?: number | null;
+    /**
+     * Latest Title
+     */
+    latest_title?: string | null;
+    /**
+     * Notice Count
+     */
+    notice_count?: number;
 };
 
 /**
@@ -5402,6 +5458,10 @@ export type PublishWorkflowRequest = {
      * Change Description
      */
     change_description?: string | null;
+    /**
+     * Expected Draft Revision
+     */
+    expected_draft_revision?: string | null;
 };
 
 /**
@@ -6071,110 +6131,6 @@ export type SignupRequest = {
      * Name
      */
     name?: string | null;
-};
-
-/**
- * SuperuserWorkflowRunResponse
- */
-export type SuperuserWorkflowRunResponse = {
-    /**
-     * Id
-     */
-    id: number;
-    /**
-     * Name
-     */
-    name: string;
-    /**
-     * Workflow Id
-     */
-    workflow_id: number;
-    /**
-     * Workflow Name
-     */
-    workflow_name: string | null;
-    /**
-     * User Id
-     */
-    user_id: number | null;
-    /**
-     * Organization Id
-     */
-    organization_id: number | null;
-    /**
-     * Organization Name
-     */
-    organization_name: string | null;
-    /**
-     * Mode
-     */
-    mode: string;
-    /**
-     * Is Completed
-     */
-    is_completed: boolean;
-    /**
-     * Recording Url
-     */
-    recording_url: string | null;
-    /**
-     * Transcript Url
-     */
-    transcript_url: string | null;
-    /**
-     * Usage Info
-     */
-    usage_info: {
-        [key: string]: unknown;
-    } | null;
-    /**
-     * Cost Info
-     */
-    cost_info: {
-        [key: string]: unknown;
-    } | null;
-    /**
-     * Initial Context
-     */
-    initial_context: {
-        [key: string]: unknown;
-    } | null;
-    /**
-     * Gathered Context
-     */
-    gathered_context: {
-        [key: string]: unknown;
-    } | null;
-    /**
-     * Created At
-     */
-    created_at: string;
-};
-
-/**
- * SuperuserWorkflowRunsListResponse
- */
-export type SuperuserWorkflowRunsListResponse = {
-    /**
-     * Workflow Runs
-     */
-    workflow_runs: Array<SuperuserWorkflowRunResponse>;
-    /**
-     * Total Count
-     */
-    total_count: number;
-    /**
-     * Page
-     */
-    page: number;
-    /**
-     * Limit
-     */
-    limit: number;
-    /**
-     * Total Pages
-     */
-    total_pages: number;
 };
 
 /**
@@ -7647,7 +7603,7 @@ export type UpdateWorkflowStatusRequest = {
 /**
  * UpdateWorkflowVersionMetadataRequest
  *
- * Omitted fields are preserved; null clears a release note.
+ * Omitted fields are preserved on edits. Null clears a release note.
  */
 export type UpdateWorkflowVersionMetadataRequest = {
     /**
@@ -8523,6 +8479,10 @@ export type WorkflowResponse = {
      */
     version_status?: string | null;
     /**
+     * Draft Revision
+     */
+    draft_revision?: string | null;
+    /**
      * Workflow Uuid
      */
     workflow_uuid?: string | null;
@@ -8979,6 +8939,10 @@ export type WorkflowVersionResponse = {
      * Status
      */
     status: string;
+    /**
+     * Draft Revision
+     */
+    draft_revision?: string | null;
     /**
      * Created At
      */
@@ -9760,8 +9724,8 @@ export type HandleWhatsappWebhookApiV1TelephonyWhatsappWebhookPostResponses = {
     200: unknown;
 };
 
-export type ImpersonateApiV1SuperuserImpersonatePostData = {
-    body: ImpersonateRequest;
+export type ProductUpdateStatusApiV1UpdatesStatusGetData = {
+    body?: never;
     headers?: {
         /**
          * Authorization
@@ -9774,10 +9738,10 @@ export type ImpersonateApiV1SuperuserImpersonatePostData = {
     };
     path?: never;
     query?: never;
-    url: '/api/v1/superuser/impersonate';
+    url: '/api/v1/updates/status';
 };
 
-export type ImpersonateApiV1SuperuserImpersonatePostErrors = {
+export type ProductUpdateStatusApiV1UpdatesStatusGetErrors = {
     /**
      * Not found
      */
@@ -9788,18 +9752,18 @@ export type ImpersonateApiV1SuperuserImpersonatePostErrors = {
     422: HttpValidationError;
 };
 
-export type ImpersonateApiV1SuperuserImpersonatePostError = ImpersonateApiV1SuperuserImpersonatePostErrors[keyof ImpersonateApiV1SuperuserImpersonatePostErrors];
+export type ProductUpdateStatusApiV1UpdatesStatusGetError = ProductUpdateStatusApiV1UpdatesStatusGetErrors[keyof ProductUpdateStatusApiV1UpdatesStatusGetErrors];
 
-export type ImpersonateApiV1SuperuserImpersonatePostResponses = {
+export type ProductUpdateStatusApiV1UpdatesStatusGetResponses = {
     /**
      * Successful Response
      */
-    200: ImpersonateResponse;
+    200: ProductUpdateStatus;
 };
 
-export type ImpersonateApiV1SuperuserImpersonatePostResponse = ImpersonateApiV1SuperuserImpersonatePostResponses[keyof ImpersonateApiV1SuperuserImpersonatePostResponses];
+export type ProductUpdateStatusApiV1UpdatesStatusGetResponse = ProductUpdateStatusApiV1UpdatesStatusGetResponses[keyof ProductUpdateStatusApiV1UpdatesStatusGetResponses];
 
-export type GetWorkflowRunsApiV1SuperuserWorkflowRunsGetData = {
+export type ListProductUpdatesApiV1UpdatesGetData = {
     body?: never;
     headers?: {
         /**
@@ -9814,40 +9778,14 @@ export type GetWorkflowRunsApiV1SuperuserWorkflowRunsGetData = {
     path?: never;
     query?: {
         /**
-         * Page
-         *
-         * Page number (starts from 1)
+         * Before Id
          */
-        page?: number;
-        /**
-         * Limit
-         *
-         * Number of items per page
-         */
-        limit?: number;
-        /**
-         * Filters
-         *
-         * JSON-encoded filter criteria
-         */
-        filters?: string | null;
-        /**
-         * Sort By
-         *
-         * Field to sort by (e.g., 'duration', 'created_at')
-         */
-        sort_by?: string | null;
-        /**
-         * Sort Order
-         *
-         * Sort order ('asc' or 'desc')
-         */
-        sort_order?: string | null;
+        before_id?: number | null;
     };
-    url: '/api/v1/superuser/workflow-runs';
+    url: '/api/v1/updates';
 };
 
-export type GetWorkflowRunsApiV1SuperuserWorkflowRunsGetErrors = {
+export type ListProductUpdatesApiV1UpdatesGetErrors = {
     /**
      * Not found
      */
@@ -9858,16 +9796,55 @@ export type GetWorkflowRunsApiV1SuperuserWorkflowRunsGetErrors = {
     422: HttpValidationError;
 };
 
-export type GetWorkflowRunsApiV1SuperuserWorkflowRunsGetError = GetWorkflowRunsApiV1SuperuserWorkflowRunsGetErrors[keyof GetWorkflowRunsApiV1SuperuserWorkflowRunsGetErrors];
+export type ListProductUpdatesApiV1UpdatesGetError = ListProductUpdatesApiV1UpdatesGetErrors[keyof ListProductUpdatesApiV1UpdatesGetErrors];
 
-export type GetWorkflowRunsApiV1SuperuserWorkflowRunsGetResponses = {
+export type ListProductUpdatesApiV1UpdatesGetResponses = {
     /**
      * Successful Response
      */
-    200: SuperuserWorkflowRunsListResponse;
+    200: ProductUpdateFeed;
 };
 
-export type GetWorkflowRunsApiV1SuperuserWorkflowRunsGetResponse = GetWorkflowRunsApiV1SuperuserWorkflowRunsGetResponses[keyof GetWorkflowRunsApiV1SuperuserWorkflowRunsGetResponses];
+export type ListProductUpdatesApiV1UpdatesGetResponse = ListProductUpdatesApiV1UpdatesGetResponses[keyof ListProductUpdatesApiV1UpdatesGetResponses];
+
+export type AcknowledgeProductUpdatesApiV1UpdatesAcknowledgePostData = {
+    body: ProductUpdateAcknowledgement;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/updates/acknowledge';
+};
+
+export type AcknowledgeProductUpdatesApiV1UpdatesAcknowledgePostErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type AcknowledgeProductUpdatesApiV1UpdatesAcknowledgePostError = AcknowledgeProductUpdatesApiV1UpdatesAcknowledgePostErrors[keyof AcknowledgeProductUpdatesApiV1UpdatesAcknowledgePostErrors];
+
+export type AcknowledgeProductUpdatesApiV1UpdatesAcknowledgePostResponses = {
+    /**
+     * Successful Response
+     */
+    200: OnboardingState;
+};
+
+export type AcknowledgeProductUpdatesApiV1UpdatesAcknowledgePostResponse = AcknowledgeProductUpdatesApiV1UpdatesAcknowledgePostResponses[keyof AcknowledgeProductUpdatesApiV1UpdatesAcknowledgePostResponses];
 
 export type OpenWorkflowBuilderSessionApiV1WorkflowBuilderWorkflowWorkflowIdSessionPostData = {
     body?: never;
@@ -15483,6 +15460,45 @@ export type RestoreProviderConnectionResponses = {
 
 export type RestoreProviderConnectionResponse = RestoreProviderConnectionResponses[keyof RestoreProviderConnectionResponses];
 
+export type InitializeWorkspaceServicesData = {
+    body: ModelConfigurationSpec;
+    headers?: {
+        /**
+         * Authorization
+         */
+        authorization?: string | null;
+        /**
+         * X-Api-Key
+         */
+        'X-API-Key'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/v1/model-connections/workspace-services';
+};
+
+export type InitializeWorkspaceServicesErrors = {
+    /**
+     * Not found
+     */
+    404: unknown;
+    /**
+     * Validation Error
+     */
+    422: HttpValidationError;
+};
+
+export type InitializeWorkspaceServicesError = InitializeWorkspaceServicesErrors[keyof InitializeWorkspaceServicesErrors];
+
+export type InitializeWorkspaceServicesResponses = {
+    /**
+     * Successful Response
+     */
+    204: void;
+};
+
+export type InitializeWorkspaceServicesResponse = InitializeWorkspaceServicesResponses[keyof InitializeWorkspaceServicesResponses];
+
 export type ListNamedModelConfigurationsData = {
     body?: never;
     headers?: {
@@ -15529,89 +15545,6 @@ export type ListNamedModelConfigurationsResponses = {
 
 export type ListNamedModelConfigurationsResponse = ListNamedModelConfigurationsResponses[keyof ListNamedModelConfigurationsResponses];
 
-export type CreateNamedModelConfigurationData = {
-    body: NamedModelConfigurationCreate;
-    headers?: {
-        /**
-         * Authorization
-         */
-        authorization?: string | null;
-        /**
-         * X-Api-Key
-         */
-        'X-API-Key'?: string | null;
-    };
-    path?: never;
-    query?: never;
-    url: '/api/v1/model-connections/model-configurations';
-};
-
-export type CreateNamedModelConfigurationErrors = {
-    /**
-     * Not found
-     */
-    404: unknown;
-    /**
-     * Validation Error
-     */
-    422: HttpValidationError;
-};
-
-export type CreateNamedModelConfigurationError = CreateNamedModelConfigurationErrors[keyof CreateNamedModelConfigurationErrors];
-
-export type CreateNamedModelConfigurationResponses = {
-    /**
-     * Successful Response
-     */
-    201: NamedModelConfigurationResponse;
-};
-
-export type CreateNamedModelConfigurationResponse = CreateNamedModelConfigurationResponses[keyof CreateNamedModelConfigurationResponses];
-
-export type ArchiveNamedModelConfigurationData = {
-    body?: never;
-    headers?: {
-        /**
-         * Authorization
-         */
-        authorization?: string | null;
-        /**
-         * X-Api-Key
-         */
-        'X-API-Key'?: string | null;
-    };
-    path: {
-        /**
-         * Configuration Uuid
-         */
-        configuration_uuid: string;
-    };
-    query?: never;
-    url: '/api/v1/model-connections/model-configurations/{configuration_uuid}';
-};
-
-export type ArchiveNamedModelConfigurationErrors = {
-    /**
-     * Not found
-     */
-    404: unknown;
-    /**
-     * Validation Error
-     */
-    422: HttpValidationError;
-};
-
-export type ArchiveNamedModelConfigurationError = ArchiveNamedModelConfigurationErrors[keyof ArchiveNamedModelConfigurationErrors];
-
-export type ArchiveNamedModelConfigurationResponses = {
-    /**
-     * Successful Response
-     */
-    204: void;
-};
-
-export type ArchiveNamedModelConfigurationResponse = ArchiveNamedModelConfigurationResponses[keyof ArchiveNamedModelConfigurationResponses];
-
 export type GetNamedModelConfigurationData = {
     body?: never;
     headers?: {
@@ -15656,94 +15589,6 @@ export type GetNamedModelConfigurationResponses = {
 
 export type GetNamedModelConfigurationResponse = GetNamedModelConfigurationResponses[keyof GetNamedModelConfigurationResponses];
 
-export type UpdateNamedModelConfigurationData = {
-    body: NamedModelConfigurationUpdate;
-    headers?: {
-        /**
-         * Authorization
-         */
-        authorization?: string | null;
-        /**
-         * X-Api-Key
-         */
-        'X-API-Key'?: string | null;
-    };
-    path: {
-        /**
-         * Configuration Uuid
-         */
-        configuration_uuid: string;
-    };
-    query?: never;
-    url: '/api/v1/model-connections/model-configurations/{configuration_uuid}';
-};
-
-export type UpdateNamedModelConfigurationErrors = {
-    /**
-     * Not found
-     */
-    404: unknown;
-    /**
-     * Validation Error
-     */
-    422: HttpValidationError;
-};
-
-export type UpdateNamedModelConfigurationError = UpdateNamedModelConfigurationErrors[keyof UpdateNamedModelConfigurationErrors];
-
-export type UpdateNamedModelConfigurationResponses = {
-    /**
-     * Successful Response
-     */
-    200: NamedModelConfigurationResponse;
-};
-
-export type UpdateNamedModelConfigurationResponse = UpdateNamedModelConfigurationResponses[keyof UpdateNamedModelConfigurationResponses];
-
-export type RestoreNamedModelConfigurationData = {
-    body?: never;
-    headers?: {
-        /**
-         * Authorization
-         */
-        authorization?: string | null;
-        /**
-         * X-Api-Key
-         */
-        'X-API-Key'?: string | null;
-    };
-    path: {
-        /**
-         * Configuration Uuid
-         */
-        configuration_uuid: string;
-    };
-    query?: never;
-    url: '/api/v1/model-connections/model-configurations/{configuration_uuid}/restore';
-};
-
-export type RestoreNamedModelConfigurationErrors = {
-    /**
-     * Not found
-     */
-    404: unknown;
-    /**
-     * Validation Error
-     */
-    422: HttpValidationError;
-};
-
-export type RestoreNamedModelConfigurationError = RestoreNamedModelConfigurationErrors[keyof RestoreNamedModelConfigurationErrors];
-
-export type RestoreNamedModelConfigurationResponses = {
-    /**
-     * Successful Response
-     */
-    200: NamedModelConfigurationResponse;
-};
-
-export type RestoreNamedModelConfigurationResponse = RestoreNamedModelConfigurationResponses[keyof RestoreNamedModelConfigurationResponses];
-
 export type GetDefaultModelConfigurationData = {
     body?: never;
     headers?: {
@@ -15782,45 +15627,6 @@ export type GetDefaultModelConfigurationResponses = {
 };
 
 export type GetDefaultModelConfigurationResponse = GetDefaultModelConfigurationResponses[keyof GetDefaultModelConfigurationResponses];
-
-export type SetDefaultModelConfigurationData = {
-    body: DefaultModelConfigurationRequest;
-    headers?: {
-        /**
-         * Authorization
-         */
-        authorization?: string | null;
-        /**
-         * X-Api-Key
-         */
-        'X-API-Key'?: string | null;
-    };
-    path?: never;
-    query?: never;
-    url: '/api/v1/model-connections/default';
-};
-
-export type SetDefaultModelConfigurationErrors = {
-    /**
-     * Not found
-     */
-    404: unknown;
-    /**
-     * Validation Error
-     */
-    422: HttpValidationError;
-};
-
-export type SetDefaultModelConfigurationError = SetDefaultModelConfigurationErrors[keyof SetDefaultModelConfigurationErrors];
-
-export type SetDefaultModelConfigurationResponses = {
-    /**
-     * Successful Response
-     */
-    200: DefaultModelConfigurationResponse;
-};
-
-export type SetDefaultModelConfigurationResponse = SetDefaultModelConfigurationResponses[keyof SetDefaultModelConfigurationResponses];
 
 export type PreviewModelConfigurationData = {
     body: ModelConfigurationOverride;

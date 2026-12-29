@@ -5,6 +5,7 @@ from api.db.builder_run_client import BuilderRunClient
 from api.db.campaign_client import CampaignClient
 from api.db.embed_token_client import EmbedTokenClient
 from api.db.folder_client import FolderClient
+from api.db.inline_models import InlineModelClient
 from api.db.integration_client import IntegrationClient
 from api.db.knowledge_base_client import KnowledgeBaseClient
 from api.db.membership_client import MembershipClient
@@ -12,6 +13,7 @@ from api.db.model_connection_client import ModelConnectionClient
 from api.db.organization_client import OrganizationClient
 from api.db.organization_configuration_client import OrganizationConfigurationClient
 from api.db.organization_usage_client import OrganizationUsageClient
+from api.db.product_update_client import ProductUpdateClient
 from api.db.reports_client import ReportsClient
 from api.db.telephony_configuration_client import TelephonyConfigurationClient
 from api.db.telephony_phone_number_client import TelephonyPhoneNumberClient
@@ -34,6 +36,7 @@ class DBClient(
     BuilderRunClient,
     WorkflowBuilderClient,
     ModelConnectionClient,
+    InlineModelClient,
     WorkflowClient,
     WorkflowCompletionClient,
     WorkflowRunClient,
@@ -46,6 +49,7 @@ class DBClient(
     IntegrationClient,
     WorkflowTemplateClient,
     CampaignClient,
+    ProductUpdateClient,
     ReportsClient,
     APIKeyClient,
     EmbedTokenClient,

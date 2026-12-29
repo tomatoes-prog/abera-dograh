@@ -34,8 +34,8 @@ export function BuilderDograhGate({ reason, onConnected, offerBlankCanvas }: Bui
             ? copy("Dograh no longer accepts this installation's key. Reconnect your Dograh account to keep using the agent builder.")
             : copy("Connect a free Dograh account to use the agent builder. You get trial credits, with no API keys to copy."))
         : (reason === 'invalid'
-            ? copy("Dograh no longer accepts this organization's Dograh key. Check the Dograh connection on the Models page.")
-            : copy("This organization has no Dograh connection. Add one on the Models page to use the agent builder."));
+            ? copy("Dograh no longer accepts this organization's Dograh key. Check the Dograh connection on the Providers page.")
+            : copy("This organization has no Dograh connection. Add one on the Providers page to use the agent builder."));
 
     return <div role="region" aria-label={copy("Agent builder setup")} className="space-y-4 rounded-xl border bg-background p-5 text-left">
         <div>
@@ -44,7 +44,7 @@ export function BuilderDograhGate({ reason, onConnected, offerBlankCanvas }: Bui
         </div>
         {selfHosted
             ? <DograhAccountConnectFlow onConnected={onConnected} />
-            : <Button asChild variant="outline"><Link href="/model-configurations">{copy("Open Models page")}</Link></Button>}
+            : <Button asChild variant="outline"><Link href="/provider-connections">{copy("Open Providers page")}</Link></Button>}
         {offerBlankCanvas && <p className="text-sm text-muted-foreground">
             {copy("Prefer to build it yourself?")}{' '}
             <button type="button" className="font-medium text-foreground underline underline-offset-4 disabled:opacity-50" disabled={Boolean(pendingLabel) || !ready} onClick={() => void createBlankWorkflow()}>

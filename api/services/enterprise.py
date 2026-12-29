@@ -12,6 +12,7 @@ from __future__ import annotations
 import importlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from types import ModuleType
 from typing import TYPE_CHECKING, Protocol
 
 from fastapi import APIRouter
@@ -90,3 +91,26 @@ def enterprise() -> EnterpriseRegistry:
             module.register(registry)
     _registry = registry
     return registry
+
+
+def _hosted_package() -> ModuleType | None:
+    """Only the stamped Cloud build mounts the pinned hosted package.
+
+    A private checkout on disk or a deployment variable alone grants nothing.
+    A missing or broken hosted package in a Cloud image is a startup error.
+    """
+    from api.constants import DEPLOYMENT_MODE
+
+    if not enterprise().cloud_build or DEPLOYMENT_MODE != "saas":
+        return None
+    return importlib.import_module("dograh_cloud")
+
+
+def hosted_routers() -> list[APIRouter]:
+    package = _hosted_package()
+    return package.routers() if package else []
+
+
+def hosted_middleware() -> list[type]:
+    package = _hosted_package()
+    return package.middleware() if package else []

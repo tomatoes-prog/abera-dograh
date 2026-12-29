@@ -10,6 +10,7 @@ from sqlalchemy import (
     Enum,
     Float,
     ForeignKey,
+    Identity,
     Index,
     Integer,
     LargeBinary,
@@ -278,6 +279,29 @@ class UserModel(Base):
     )
 
 
+class ProductUpdateModel(Base):
+    """A platform announcement, shared by all workspaces on this installation."""
+
+    __tablename__ = "product_updates"
+    # A nullable source_id separates local publishing from imported posts.
+    source_id = Column(Integer, unique=True)
+    revision = Column(Integer, nullable=False, server_default="1")
+    audience = Column(String(16), nullable=False, server_default="all")
+    min_version = Column(String(20))
+    required_feature = Column(String(64))
+    notify = Column(Boolean, nullable=False, server_default="true")
+    id = Column(Integer, Identity(start=3), primary_key=True)
+    title = Column(String(120), nullable=False)
+    body = Column(Text, nullable=False)
+    category = Column(String(20), nullable=False)
+    youtube_id = Column(String(11))
+    docs_url = Column(Text)
+    published_at = Column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    withdrawn_at = Column(DateTime(timezone=True))
+
+
 class UserConfigurationModel(Base):
     """Per-user keyed JSON store, mirroring organization_configurations.
 
@@ -493,6 +517,18 @@ class OrganizationConfigurationModel(Base):
         UniqueConstraint("organization_id", "key", name="_organization_key_uc"),
         Index("ix_organization_configurations_organization_id", "organization_id"),
     )
+
+
+class InlineModelMigrationModel(Base):
+    __tablename__ = "inline_model_migrations"
+
+    organization_id = Column(
+        Integer, ForeignKey("organizations.id", ondelete="CASCADE"), primary_key=True
+    )
+    state = Column(String, nullable=False)
+    journal = Column(JSON, nullable=False)
+    issues = Column(JSON, nullable=False)
+    updated_at = Column(DateTime(timezone=True), nullable=False)
 
 
 class ProviderConnectionModel(Base):

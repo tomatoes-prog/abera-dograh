@@ -47,8 +47,8 @@ export default function OverviewPage() {
                     </CardHeader>
                     <CardContent>
                         <Button asChild variant="outline">
-                            <Link href="/model-configurations">
-                                {copy("Configure Models")}
+                            <Link href="/provider-connections">
+                                {copy("Manage Providers")}
                             </Link>
                         </Button>
                     </CardContent>

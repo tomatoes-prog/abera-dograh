@@ -79,8 +79,11 @@ export function CaptchaChallenge({
           <Button
             type="button"
             onClick={confirm}
-            className="bg-cta text-cta-foreground shadow-md shadow-cta/25 hover:bg-cta/90 hover:shadow-cta/35 focus-visible:ring-cta/50"
-          >{copy("Confirm & submit")}</Button>
+            variant="cta"
+            className="shadow-md shadow-cta/25 hover:shadow-cta/35"
+          >
+            {copy("Confirm & submit")}
+          </Button>
         </div>
       </div>
     </div>

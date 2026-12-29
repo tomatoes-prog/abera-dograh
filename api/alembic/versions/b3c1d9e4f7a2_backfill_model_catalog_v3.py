@@ -5,14 +5,14 @@ Revises: a7128e93bc40
 
 Each organization's MODEL_CONFIGURATION_V2 row becomes provider connections
 plus an "Organization default" named configuration, which becomes the
-organization's default. Every workflow and definition, including archived
-and historical versions, that carries an inline V2 override or partial
+organization's default. Each active workflow row, its current published
+definition and its drafts that carry an inline V2 override or partial
 model_overrides get a named configuration of their own (identical setups
 within an organization share one row) and a model_configuration_override
 binding. Rows without inline settings get no binding, which the application
-reads as "inherit the organization default". Historical execution facts and
-customer content are left untouched. Unconvertible rows abort before any
-catalog writes instead of silently inheriting another configuration.
+reads as "inherit the organization default". Archived workflows and
+historical definitions can reuse exact accounts selected by the live rows.
+They can never create a connection from a retired credential.
 
 The conversion is a frozen copy of the application's V2 compile and
 credential split at this revision, operating on raw JSON, so the migration
@@ -40,6 +40,7 @@ depends_on = None
 V2_KEY = "MODEL_CONFIGURATION_V2"
 DEFAULT_KEY = "MODEL_CONFIGURATION_DEFAULT_UUID"
 BINDING_KEY = "model_configuration_override"
+REVIEW_KEY = "model_configuration_review_required"
 FULL_OVERRIDE_KEY = "model_configuration_v2_override"
 PARTIAL_OVERRIDE_KEY = "model_overrides"
 
@@ -73,11 +74,6 @@ _ROLES = {
     "realtime": ("llm", "realtime", "embeddings"),
 }
 _REQUIRED = {"pipeline": ("llm", "stt", "tts"), "realtime": ("llm", "realtime")}
-_ACCOUNT_PROVIDER = {
-    "openai_realtime": "openai",
-    "google_realtime": "google",
-    "google_vertex_realtime": "google_vertex",
-}
 
 _LEGACY_ROWS_SQL = """
 SELECT w.organization_id,
@@ -85,7 +81,8 @@ SELECT w.organization_id,
        w.name,
        'workflows' AS kind,
        w.id AS row_id,
-       w.workflow_configurations AS configuration
+       w.workflow_configurations AS configuration,
+       w.status = 'archived' AS historical
 FROM workflows w
 WHERE jsonb_exists_any(COALESCE(w.workflow_configurations, '{}')::jsonb,
                        ARRAY[:full_key, :partial_key])
@@ -95,12 +92,13 @@ SELECT w.organization_id,
        w.name,
        'workflow_definitions',
        d.id,
-       d.workflow_configurations
+       d.workflow_configurations,
+       w.status = 'archived' OR NOT (d.status = 'draft' OR (d.status = 'published' AND d.is_current))
 FROM workflow_definitions d
 JOIN workflows w ON w.id = d.workflow_id
 WHERE jsonb_exists_any(COALESCE(d.workflow_configurations, '{}')::jsonb,
                        ARRAY[:full_key, :partial_key])
-ORDER BY 1, 2, 4, 5
+ORDER BY 1, 7, 2, 4, 5
 """
 
 _INSERT_CONNECTION_SQL = """
@@ -129,7 +127,7 @@ VALUES
 
 
 class Unconvertible(ValueError):
-    """A payload the catalog cannot represent; migration must stop atomically."""
+    """A payload the catalog cannot represent; the row keeps inheriting."""
 
 
 def _as_object(value):
@@ -267,7 +265,6 @@ class OrganizationCatalog:
         return name
 
     def _connection(self, provider, credentials, connection_settings):
-        provider = _ACCOUNT_PROVIDER.get(provider, provider)
         key = (provider, _canonical(credentials), _canonical(connection_settings))
         if key not in self._connections:
             row_uuid = str(uuid.uuid4())
@@ -286,11 +283,23 @@ class OrganizationCatalog:
             )
         return self._connections[key]
 
-    def configuration(self, mode, sections, name):
+    def configuration(self, mode, sections, name, *, existing_only=False):
         """Register a named configuration for these services; returns its uuid."""
         parts = [
             (role, split_service(role, service)) for role, service in sections.items()
         ]
+        # Only on a direct upgrade from V2, after all live rows in this
+        # workspace have been processed. Never import a historical key. The
+        # catalog deduplicates account triples, making the match unambiguous.
+        if existing_only:
+            for _, (provider, credentials, connection_settings, _) in parts:
+                key = (
+                    provider,
+                    _canonical(credentials),
+                    _canonical(connection_settings),
+                )
+                if key not in self._connections:
+                    raise Unconvertible("historical_account_unavailable")
         spec = {"version": 3, "mode": mode}
         for role, (provider, credentials, connection_settings, settings) in parts:
             spec[role] = {
@@ -326,7 +335,7 @@ def migrate(connection):
         "connections": 0,
         "configurations": 0,
         "bindings": 0,
-        "inherited": [],
+        "needs_review": [],
         "organizations_without_default": [],
     }
     configured = {
@@ -355,7 +364,7 @@ def migrate(connection):
         try:
             mode, sections = sections_from_v2(row.value)
             defaults[row.organization_id] = catalog.configuration(
-                mode, sections, "Configuración predeterminada"
+                mode, sections, "Organization default"
             )
             organization_services[row.organization_id] = (mode, sections)
         except Unconvertible as exc:
@@ -369,46 +378,49 @@ def migrate(connection):
     ).all()
     for row in legacy_rows:
         configuration = _as_object(row.configuration)
-        if configuration is None or configuration.get(BINDING_KEY) is not None:
+        if (
+            row.organization_id is None
+            or row.organization_id in configured
+            or configuration is None
+            or configuration.get(BINDING_KEY) is not None
+            or configuration.get(REVIEW_KEY)
+        ):
             continue
         try:
             full = _as_object(configuration.get(FULL_OVERRIDE_KEY))
             partial = _as_object(configuration.get(PARTIAL_OVERRIDE_KEY))
+            if not (full or partial):
+                continue  # The key is present but empty: the row inherits.
+            # A complete agent may have been configured without a workspace default.
+            if row.organization_id not in catalogs:
+                catalogs[row.organization_id] = OrganizationCatalog(row.organization_id)
+            catalog = catalogs[row.organization_id]
             if full:
                 mode, sections = sections_from_v2(full)
-            elif partial:
+            else:
                 if row.organization_id not in organization_services:
                     raise Unconvertible("partial_override_without_organization_default")
                 base_mode, base_sections = organization_services[row.organization_id]
                 mode, sections = apply_partial_overrides(
                     base_mode, base_sections, partial
                 )
-            else:
-                continue  # The key is present but empty: the row inherits.
-            if row.organization_id is None:
-                raise Unconvertible("workflow_without_organization")
-            # A full per-agent setup can work without an organization default.
-            # Such agents, including archived versions, must migrate too.
-            if row.organization_id not in catalogs:
-                catalogs[row.organization_id] = OrganizationCatalog(row.organization_id)
-            catalog = catalogs[row.organization_id]
             configuration_uuid = catalog.configuration(
-                mode, sections, row.name or f"Workflow {row.workflow_id}"
+                mode,
+                sections,
+                row.name or f"Workflow {row.workflow_id}",
+                existing_only=row.historical,
             )
         except Unconvertible as exc:
-            summary["inherited"].append((row.kind, row.row_id, str(exc)))
-            continue
-        configuration[BINDING_KEY] = {"model_configuration_uuid": configuration_uuid}
+            # Only a direct upgrade can identify an unresolved V2 choice.
+            # Older V3 installations already ignored unbound V2 audit data.
+            summary["needs_review"].append((row.kind, row.row_id, str(exc)))
+            configuration[REVIEW_KEY] = True
+        else:
+            configuration[BINDING_KEY] = {
+                "model_configuration_uuid": configuration_uuid
+            }
         bindings[row.kind].append(
             {"id": row.row_id, "configuration": json.dumps(configuration)}
-        )
-
-    invalid = summary["organizations_without_default"] + summary["inherited"]
-    if invalid:
-        # Fixed reason codes and row IDs only, never customer text or secrets.
-        # Complete preflight before any INSERT or UPDATE.
-        raise ValueError(
-            f"No se puede migrar el catálogo; revisa estas filas: {invalid}"
         )
 
     connections = [c for catalog in catalogs.values() for c in catalog.connections]
@@ -445,7 +457,8 @@ def migrate(connection):
         defaults=len(defaults),
         connections=len(connections),
         configurations=len(configurations),
-        bindings=sum(len(rows) for rows in bindings.values()),
+        bindings=sum(len(rows) for rows in bindings.values())
+        - len(summary["needs_review"]),
     )
     return summary
 
@@ -462,8 +475,8 @@ def upgrade() -> None:
     )
     for organization_id, reason in summary["organizations_without_default"]:
         print(f"  organization {organization_id} has no default: {reason}")
-    for kind, row_id, reason in summary["inherited"]:
-        print(f"  {kind} {row_id} inherits the organization default: {reason}")
+    for kind, row_id, reason in summary["needs_review"]:
+        print(f"  {kind} {row_id} needs model setup: {reason}")
 
 
 def downgrade() -> None:

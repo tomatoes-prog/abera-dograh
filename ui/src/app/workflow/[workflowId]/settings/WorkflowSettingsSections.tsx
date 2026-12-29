@@ -1451,6 +1451,7 @@ export function WorkflowSettingsSections({
 
                             {show("models") && (
                                 <WorkflowModelConfiguration
+                                    key={workflowId}
                                     workflowConfigurations={resolved}
                                     workflowName={workflowName}
                                     onSave={saveWorkflowConfigurations}

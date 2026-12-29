@@ -27,10 +27,7 @@ from api.schemas.model_connections import (
     CREDENTIAL_FIELDS,
     ModelConfigurationSpec,
 )
-from api.services.configuration.registry import (
-    ServiceType,
-    get_service_configuration,
-)
+from api.services.configuration.registry import REGISTRY, ServiceType
 
 _MIGRATION_PATH = (
     Path(__file__).resolve().parents[1]
@@ -123,7 +120,7 @@ def _assert_valid_for_registry(spec, connections):
         if selection is None:
             continue
         provider = connections[selection["provider_connection_uuid"]]["provider"]
-        schema = get_service_configuration(ServiceType[role.upper()], provider)
+        schema = REGISTRY[ServiceType[role.upper()]][provider]
         allowed = schema.model_fields.keys() - CREDENTIAL_FIELDS - CONNECTION_FIELDS
         assert set(selection["settings"]) <= allowed, (role, provider, selection)
 
@@ -398,89 +395,22 @@ async def _run(test_engine):
 
 
 @pytest.mark.asyncio
-async def test_full_agent_and_historical_overrides_migrate_without_an_org_default(
-    test_engine, seeded
-):
-    session_factory, ids = seeded
-    organization_id = ids["organization"]
-    async with session_factory() as session:
-        await session.execute(
-            OrganizationConfigurationModel.__table__.delete().where(
-                OrganizationConfigurationModel.organization_id == organization_id,
-            )
-        )
-        # Partial drafts have no effective base in this scenario; keep only
-        # the complete agent and historical configurations that worked before.
-        await session.execute(
-            update(WorkflowDefinitionModel)
-            .where(
-                WorkflowDefinitionModel.id.in_([ids["draft"], ids["broken"]]),
-            )
-            .values(workflow_configurations={})
-        )
-        await session.commit()
-    summary = await _run(test_engine)
-    assert summary["defaults"] == 0
-    assert summary["bindings"] == 4
-    async with session_factory() as session:
-        archived = await session.get(WorkflowModel, ids["archived"])
-        historical = await session.get(WorkflowDefinitionModel, ids["historical"])
-        for row in (archived, historical):
-            binding = row.workflow_configurations["model_configuration_override"]
-            configuration = await session.scalar(
-                select(NamedModelConfigurationModel).where(
-                    NamedModelConfigurationModel.organization_id == organization_id,
-                    NamedModelConfigurationModel.uuid
-                    == binding["model_configuration_uuid"],
-                )
-            )
-            assert configuration is not None
-        assert (
-            historical.workflow_configurations["model_configuration_v2_override"]
-            == BYOK_REALTIME_V2
-        )
-        assert (
-            await session.scalar(
-                select(func.count())
-                .select_from(OrganizationConfigurationModel)
-                .where(
-                    OrganizationConfigurationModel.organization_id == organization_id,
-                    OrganizationConfigurationModel.key
-                    == "MODEL_CONFIGURATION_DEFAULT_UUID",
-                )
-            )
-            == 0
-        )
-    assert (await _run(test_engine))["organizations"] == 0
-
-
-@pytest.mark.asyncio
-async def test_backfill_is_atomic_and_preserves_historical_and_archived_settings(
+async def test_backfill_binds_history_only_when_live_accounts_match(
     test_engine, seeded
 ):
     session_factory, ids = seeded
     organization_id = ids["organization"]
 
-    with pytest.raises(ValueError, match="llm_override_without_provider_credentials"):
-        await _run(test_engine)
-    async with session_factory() as session:
-        assert (
-            await session.scalar(
-                select(func.count())
-                .select_from(ProviderConnectionModel)
-                .where(ProviderConnectionModel.organization_id == organization_id)
-            )
-            == 0
-        )
-        await session.execute(
-            update(WorkflowDefinitionModel)
-            .where(WorkflowDefinitionModel.id == ids["broken"])
-            .values(workflow_configurations={})
-        )
-        await session.commit()
     summary = await _run(test_engine)
     assert summary["organizations_without_default"] == []
-    assert summary["inherited"] == []
+    assert summary["needs_review"] == [
+        (
+            "workflow_definitions",
+            ids["broken"],
+            "llm_override_without_provider_credentials",
+        ),
+        ("workflow_definitions", ids["historical"], "historical_account_unavailable"),
+    ]
 
     async with session_factory() as session:
         default = await session.scalar(
@@ -524,20 +454,17 @@ async def test_backfill_is_atomic_and_preserves_historical_and_archived_settings
         }
 
     assert default in configurations
-    assert configurations[default].name == "Configuración predeterminada"
+    assert configurations[default].name == "Organization default"
     # Dograh default, the Sales BYOK setup, and the draft's voice variant.
     assert sorted(row.name for row in configurations.values()) == [
-        "Configuración predeterminada",
+        "Organization default",
         "Sales",
         "Sales 2",
-        "Sales 3",
     ]
     assert sorted(row["provider"] for row in connections.values()) == [
         "deepgram",
         "dograh",
-        "google",
         "google_vertex",
-        "openai",
     ]
     for row in configurations.values():
         _assert_valid_for_registry(row.configuration, connections)
@@ -546,19 +473,17 @@ async def test_backfill_is_atomic_and_preserves_historical_and_archived_settings
     assert configurations[binding["model_configuration_uuid"]].name == "Sales"
     assert definitions[ids["published"]]["model_configuration_override"] == binding
     assert "model_configuration_v2_override" in workflows[ids["overridden"]]
-    assert workflows[ids["archived"]]["model_configuration_override"] == binding
-    historical = definitions[ids["historical"]]["model_configuration_override"]
-    assert (
-        configurations[historical["model_configuration_uuid"]].configuration["mode"]
-        == "realtime"
-    )
     draft_binding = definitions[ids["draft"]]["model_configuration_override"]
     assert configurations[draft_binding["model_configuration_uuid"]].name == "Sales 2"
     assert configurations[draft_binding["model_configuration_uuid"]].configuration[
         "tts"
     ]["settings"] == {"voice": "rachel", "speed": 1.0}
+    assert workflows[ids["archived"]]["model_configuration_override"] == binding
+    for key in ("historical", "broken"):
+        assert definitions[ids[key]]["model_configuration_review_required"] is True
     for untouched in (
         workflows[ids["inherits"]],
+        definitions[ids["historical"]],
         definitions[ids["broken"]],
     ):
         assert "model_configuration_override" not in untouched
@@ -573,5 +498,77 @@ async def test_backfill_is_atomic_and_preserves_historical_and_archived_settings
                 .select_from(NamedModelConfigurationModel)
                 .where(NamedModelConfigurationModel.organization_id == organization_id)
             )
-            == 4
+            == 3
         )
+
+
+@pytest.mark.asyncio
+async def test_direct_upgrade_dry_run_concurrent_sweep_and_atomic_retry(
+    test_engine, seeded, monkeypatch, mps_enabled
+):
+    """Exercise the real old backfill and converter with independent transactions."""
+    from api.db import db_client, inline_models
+    from api.db.models import InlineModelMigrationModel
+
+    sessions, ids = seeded
+    org = ids["organization"]
+    await _run(test_engine)
+    monkeypatch.setattr(db_client, "async_session", sessions)
+    expected = {"converted": 5, "legacy_unresolved": 2}
+    # The read-only snapshot works even while another writer owns the workspace.
+    async with sessions() as writer:
+        await writer.scalar(
+            select(OrganizationModel.id)
+            .where(OrganizationModel.id == org)
+            .with_for_update()
+        )
+        assert await db_client.migrate_inline_models(org) == expected
+        assert await db_client.migrate_inline_models(org, action="apply") == {
+            "skipped": 1
+        }
+        await writer.rollback()
+
+    original = inline_models._workspace_settings
+
+    async def interrupt(session, *args, **kwargs):
+        async for ref, row in original(session, *args, **kwargs):
+            yield ref, row
+            await session.flush()
+            raise RuntimeError("interrupted")
+
+    with monkeypatch.context() as temporary:
+        temporary.setattr(inline_models, "_workspace_settings", interrupt)
+        with pytest.raises(RuntimeError, match="interrupted"):
+            await db_client.migrate_inline_models(org, action="apply")
+    async with sessions() as check:
+        assert await check.get(InlineModelMigrationModel, org) is None
+        assert (
+            await check.get(WorkflowModel, ids["inherits"])
+        ).workflow_configurations == {"max_call_duration": 60}
+
+    assert await db_client.migrate_inline_models(org, action="apply") == expected
+    assert await db_client.migrate_inline_models(org, action="retry") == {
+        "inline": 5,
+        "legacy_unresolved": 2,
+    }
+    async with sessions() as check:
+        active = await check.get(WorkflowDefinitionModel, ids["published"])
+        archived = await check.get(WorkflowModel, ids["archived"])
+        inline = active.workflow_configurations[inline_models.BINDING]
+        assert "model_configuration_uuid" not in inline
+        assert inline == archived.workflow_configurations[inline_models.BINDING]
+        assert inline["tts"]["settings"]["voice"] == "aura-2-thalia-en"
+        record = await check.get(InlineModelMigrationModel, org)
+        journal = json.dumps(record.journal)
+        for forbidden in (
+            "api_key",
+            "credentials",
+            "svc-key",
+            "{service-account}",
+            "dg-key",
+            "g-key",
+            "oa-key",
+        ):
+            assert forbidden not in journal
+    assert await db_client.migrate_inline_models(org, action="undo") == {"restored": 5}
+    assert await db_client.migrate_inline_models(org) == expected

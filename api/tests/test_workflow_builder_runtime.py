@@ -361,6 +361,42 @@ async def test_model_adapter_preserves_reasoning_and_provider_tool_metadata(
 
 
 @pytest.mark.asyncio
+async def test_scenario_uses_current_tools_when_replaying_provider_history(
+    managed_builder_config, monkeypatch
+):
+    from api.services.workflow.builder_runtime import model as adapter
+
+    monkeypatch.setattr(adapter, "BUILDER_PROMPT_CACHE_ENABLED", False)
+    completion = AsyncMock(return_value={"choices": [{"message": {"content": "OK"}}]})
+    monkeypatch.setattr(adapter, "_completion_with_retry", completion)
+    model = BuilderChatModel(organization_id=2, user_id="3")
+    previous = tool_call("hold_slot", {"time": "16:30"}, "old")
+    previous.additional_kwargs["mps_message"] = {
+        "tool_calls": [
+            {
+                "id": "old",
+                "type": "function",
+                "function": {"name": "hold_slot", "arguments": '{"time":"16:30"}'},
+            }
+        ]
+    }
+    await model.bind_tools([]).ainvoke(
+        [
+            HumanMessage(content="Book it"),
+            previous,
+            ToolMessage(content='{"status":"done"}', tool_call_id="old"),
+        ],
+        authoring_stage="scenario",
+    )
+    payload = completion.await_args.kwargs
+    assert [m["role"] for m in payload["messages"]] == ["user", "user"]
+    record = payload["messages"][1]["content"]
+    assert "16:30" in record and "done" in record
+    assert "hold_slot" not in record
+    assert previous.tool_calls[0]["name"] == "hold_slot"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "llm",
     [
@@ -371,11 +407,14 @@ async def test_model_adapter_preserves_reasoning_and_provider_tool_metadata(
     ],
     ids=["missing", "empty", "blank", "byok"],
 )
+@pytest.mark.parametrize("deployment", ["oss", "saas"])
 async def test_model_adapter_requires_a_dograh_key(
-    monkeypatch, managed_builder_config, llm
+    monkeypatch, managed_builder_config, llm, deployment
 ):
     from api.services.configuration import ai_model_configuration
+    from api.services.workflow.builder_runtime import model as adapter
 
+    monkeypatch.setattr(adapter, "DEPLOYMENT_MODE", deployment)
     monkeypatch.setattr(
         ai_model_configuration,
         "get_resolved_ai_model_configuration",
@@ -401,7 +440,8 @@ async def test_model_adapter_requires_a_dograh_key(
         await model.ainvoke([HumanMessage(content="Hello")])
     assert error.value.status_code == 400
     assert "Agent builder runs on Dograh models" in error.value.detail
-    assert "Models page" in error.value.detail
+    assert ("account in Billing" in error.value.detail) == (deployment == "oss")
+    assert ("Providers page" in error.value.detail) == (deployment == "saas")
     managed_builder_config[1].assert_not_awaited()
     client.assert_not_called()
 

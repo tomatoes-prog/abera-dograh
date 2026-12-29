@@ -1,12 +1,11 @@
 "use client";
 
 import { Braces, Brain, MessageSquare, Settings, Workflow } from "lucide-react";
-import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 
 import { useNodeSpecs } from "@/components/flow/renderer";
 import type { FlowNode } from "@/components/flow/types";
-import { useWorkflowModelOverride } from "@/components/model-connections/useWorkflowModelOverride";
+import { type useWorkflowModelConnections, useWorkflowModelOverride } from "@/components/model-connections/useWorkflowModelOverride";
 import { WorkflowModelPicker } from "@/components/model-connections/WorkflowModelPicker";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { WorkflowBuilder } from "@/components/workflow-builder/WorkflowBuilder";
@@ -200,6 +199,7 @@ const MODEL_SECTION = "models";
  * form asks first, and so does leaving the editor altogether.
  */
 type EditorSetupProps = WorkflowSettingsState & {
+    modelConnections: ReturnType<typeof useWorkflowModelConnections>;
     view: EditorView;
     onViewChange: (view: EditorView) => void;
     /** A model edit is waiting to save or saving; the editor holds publishing and test calls until it lands. */
@@ -214,7 +214,7 @@ type EditorSetupProps = WorkflowSettingsState & {
     onBuilderBusyChange?: (busy: boolean) => void;
 };
 
-export function EditorSetup({ view, onViewChange, onSavingChange, workflowId, workflowName, workflowUuid, nodes, builderDisabled, builderBusy, onBuilderSaved, onBuilderBusyChange, ...state }: EditorSetupProps) {
+export function EditorSetup({ view, onViewChange, onSavingChange, modelConnections, workflowId, workflowName, workflowUuid, nodes, builderDisabled, builderBusy, onBuilderSaved, onBuilderBusyChange, ...state }: EditorSetupProps) {
     const copy = useCopy();
     // Keep the conversation and any in-flight turn mounted when changing tabs.
     const [builderOpened, setBuilderOpened] = useState(view === "builder");
@@ -227,7 +227,7 @@ export function EditorSetup({ view, onViewChange, onSavingChange, workflowId, wo
     // Hooks cannot be conditional; until the real configurations arrive the
     // views that need them are disabled, so this placeholder is never saved.
     const placeholder = useMemo(() => resolveWorkflowConfigurations(null), []);
-    const model = useWorkflowModelOverride({ workflowName, workflowConfigurations: workflowConfigurations ?? placeholder, onSave: saveWorkflowConfigurations });
+    const model = useWorkflowModelOverride({ workflowName, connections: modelConnections, workflowConfigurations: workflowConfigurations ?? placeholder, onSave: saveWorkflowConfigurations });
     // Model edits the autosave cannot finish on its own would be lost on leaving the editor.
     useUnsavedChanges(MODEL_SECTION, model.dirty);
     const { pendingSave } = model;
@@ -279,7 +279,7 @@ export function EditorSetup({ view, onViewChange, onSavingChange, workflowId, wo
             <div className="mx-auto w-full max-w-3xl px-6 pb-16 pt-20">
                 <h2 className="text-lg font-semibold">{copy("Model configuration")}</h2>
                 <p className="mb-6 text-sm text-muted-foreground">
-                    {copy("Choose from a preset ")}<Link href="/model-configurations" target="_blank" rel="noopener noreferrer" className="underline underline-offset-2">{copy("model configuration")}</Link>{copy(" or create a custom one from scratch. Changes save to the draft and apply to test calls at once; publish to apply them to live calls.")}
+                    {copy("Changes save to this agent’s draft and apply to test calls immediately. Publish to use them on live calls.")}
                 </p>
                 <WorkflowModelPicker model={model} density="compact" />
             </div>

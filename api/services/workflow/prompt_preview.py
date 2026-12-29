@@ -12,6 +12,9 @@ from api.db import db_client
 from api.enums import ToolCategory
 from api.schemas.prompt_preview import NodePromptPreview, PromptPreviewResponse
 from api.schemas.workflow_configurations import PromptVariablesConfiguration
+from api.services.configuration.ai_model_configuration import (
+    get_workflow_model_override,
+)
 from api.services.configuration.model_connections import resolve_model_configuration
 from api.services.workflow.dto import ReactFlowDTO
 from api.services.workflow.pipecat_engine_context_composer import (
@@ -111,8 +114,8 @@ async def build_prompt_preview(
     try:
         resolved = await resolve_model_configuration(
             organization_id,
-            workflow_override=(definition.workflow_configurations or {}).get(
-                "model_configuration_override"
+            workflow_override=get_workflow_model_override(
+                definition.workflow_configurations or {}
             ),
         )
         if resolved.effective.llm and not resolved.effective.is_realtime:
@@ -156,14 +159,15 @@ async def build_prompt_preview(
         for node in graph.nodes.values():
             if node.id == graph.global_node_id or node.prompt is None:
                 continue
+            functions = await preview_node_functions(node, organization_id)
             prompt = compose_system_prompt_for_node(
                 node=node,
+                tool_names=[fn.name for fn in functions],
                 workflow=graph,
                 format_prompt=lambda text: render_template(text, render_context),
                 has_recordings=has_recordings,
                 prompt_variables=config,
             )
-            functions = await preview_node_functions(node, organization_id)
             tools = [function.to_default_dict() for function in functions]
             template = node.prompt or ""
             if node.add_global_prompt and graph.global_node_id:
@@ -277,7 +281,7 @@ async def prewarm_published_prompts(*, organization_id, workflow_id, definition)
     try:
         resolved = await resolve_model_configuration(
             organization_id,
-            workflow_override=configs.get("model_configuration_override"),
+            workflow_override=get_workflow_model_override(configs),
         )
         if resolved.effective.is_realtime:
             return
@@ -296,14 +300,15 @@ async def prewarm_published_prompts(*, organization_id, workflow_id, definition)
                 or node.id in live_tool_nodes
             ):
                 continue
+            functions = await preview_node_functions(node, organization_id)
             prompt = compose_system_prompt_for_node(
                 node=node,
+                tool_names=[fn.name for fn in functions],
                 workflow=graph,
                 format_prompt=lambda text: text,
                 has_recordings=has_recordings,
                 prompt_variables=config,
             )
-            functions = await preview_node_functions(node, organization_id)
             llm.configure_prompt_cache(
                 organization_id=organization_id,
                 workflow_id=workflow_id,

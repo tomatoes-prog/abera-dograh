@@ -18,6 +18,7 @@ import { apiErrorMessage } from "@/i18n/errors";
 import { useCopy } from "@/i18n/LocaleProvider";
 
 import { connectionProviders } from "./configuration";
+import { DograhProviderSetup } from "./DograhAccountConnect";
 import { useModelConnections } from "./useModelConnections";
 
 
@@ -42,14 +43,15 @@ export default function ProviderConnectionsManager({ docsUrl }: { docsUrl?: stri
             const response = await restoreProviderConnection({ path: { connection_uuid: uuid } });
             if (response.error) throw new Error(apiErrorMessage(response.error, copy, "Unable to restore this item"));
             await refresh(); toast.success(copy("Restored"));
-        } catch (cause) { setActionError(cause instanceof Error ? cause.message : "Unable to restore this item"); }
+        } catch (cause) { setActionError(cause instanceof Error ? cause.message : copy("Unable to restore this item")); }
         finally { setBusy(false); setRestoringUuid(null); }
     };
 
     return <PageLayout title={copy("Providers")}
-        description={<>{copy("Connect provider accounts with their credentials, then use them in your ")}<Link href="/model-configurations" className="underline">{copy("named model configurations")}</Link>.
+        description={<>{copy("Connect provider accounts here, then choose them in each agent’s model settings.")}
             {docsUrl && <> <a href={docsUrl} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 underline">{copy("Learn more")}<ExternalLink className="h-3 w-3" /></a></>}</>}
     >
+        <DograhProviderSetup reload={reload} />
         <PageSection title={copy("Provider Connections")} description={copy("Add multiple accounts from any provider, including Dograh.")}
             actions={<Button asChild><Link href="/provider-connections/new"><Plus className="h-4 w-4" />{copy("Add Provider")}</Link></Button>}>
             {loading && !catalog && <div className="grid gap-3"><Skeleton className="h-24 w-full" /><Skeleton className="h-24 w-full" /></div>}
@@ -102,7 +104,12 @@ export default function ProviderConnectionsManager({ docsUrl }: { docsUrl?: stri
                 </Collapsible>}
                 <Dialog open={archive !== null} onOpenChange={open => { if (!open && !busy) setArchive(null); }}>
                     <DialogContent onOpenAutoFocus={() => undefined}>
-                        <DialogHeader><DialogTitle>{copy("Archive ")}{archive?.name}?</DialogTitle><DialogDescription>{copy("Archived items cannot be selected for future runs. Items still referenced by active configurations or workflows must be unlinked first.")}</DialogDescription></DialogHeader>
+                        <DialogHeader>
+                            <DialogTitle>{copy("Archive ")}{archive?.name}?</DialogTitle>
+                            <DialogDescription>
+                                {copy("Archived providers are unavailable for future runs. First replace this provider in workspace services and in the draft and published versions of active agents. If a campaign is pinned to a version that uses this provider, finish the campaign or update its pinned version first.")}
+                            </DialogDescription>
+                        </DialogHeader>
                         {actionError && <p role="alert" className="text-sm text-destructive">{actionError}</p>}
                         <div className="flex justify-end gap-2"><Button variant="outline" disabled={busy} onClick={() => setArchive(null)}>{copy("Cancel")}</Button>
                             <Button disabled={busy} onClick={async () => {

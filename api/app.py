@@ -37,6 +37,7 @@ from api.errors.mps import MPS_UNAVAILABLE_PUBLIC_MESSAGE, MPSUnavailableError
 from api.mcp_server import mcp
 from api.routes.main import router as main_router
 from api.services.content_access import audit_context
+from api.services.enterprise import hosted_middleware
 from api.services.entitlements import ERROR_CODE_HEADER
 from api.services.model_services.policy import MPSDisabledError
 from api.services.pipecat.prompt_cache import close_prompt_cache
@@ -270,6 +271,9 @@ def _add_public_embed_cors_middleware() -> None:
 
 
 _add_public_embed_cors_middleware()
+
+for _hosted_middleware in hosted_middleware():
+    app.add_middleware(_hosted_middleware)
 
 api_router = APIRouter(dependencies=[Depends(audit_context)])
 

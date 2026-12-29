@@ -43,6 +43,7 @@ import {
     type WorkflowConfigurations,
 } from "@/types/workflow-configurations";
 
+import { defaultInterrupt } from "../utils/publishReview";
 
 // Pull a WorkflowError[] out of any validate-shaped payload — works whether
 // the body is the raw `{ is_valid, errors }` (validate success-with-errors)
@@ -92,26 +93,10 @@ function buildNewNode(
     };
 }
 
-// Look up the spec default for `allow_interrupt`. Used as a load-time
-// fallback for older saved workflows whose nodes lack the field.
-function specAllowInterrupt(
-    type: string,
-    bySpecName: Map<string, NodeSpec>,
-): boolean | undefined {
-    const prop = bySpecName.get(type)?.properties.find((p) => p.name === "allow_interrupt");
-    return prop?.default as boolean | undefined;
-}
-
-/** The version a save landed in, from the update response. */
-export type SavedVersion = { versionNumber?: number; versionStatus?: string };
-
 interface UseWorkflowStateProps {
     editingDisabled?: boolean;
-    /**
-     * Called after a settings, variables or dictionary save with the version
-     * it landed in: saving a published workflow turns it into a draft.
-     */
-    onVersionSaved?: (version: SavedVersion) => void;
+    /** All save paths, including Ctrl+S, report the exact persisted snapshot. */
+    onVersionSaved?: (version: WorkflowResponse) => void;
     initialWorkflowName: string;
     workflowId: number;
     /**
@@ -145,9 +130,8 @@ export const useWorkflowState = ({
     editingDisabled = false,
 }: UseWorkflowStateProps) => {
     const copy = useCopy();
-    const reportVersion = useCallback((data: { version_number?: number | null; version_status?: string | null } | undefined) => {
-        if (!data || !onVersionSaved) return;
-        onVersionSaved({ versionNumber: data.version_number ?? undefined, versionStatus: data.version_status ?? undefined });
+    const reportVersion = useCallback((data?: WorkflowResponse) => {
+        if (data) onVersionSaved?.(data);
     }, [onVersionSaved]);
     const router = useRouter();
     const rfInstance = useRef<ReactFlowInstance<FlowNode, FlowEdge> | null>(null);
@@ -271,7 +255,7 @@ export const useWorkflowState = ({
 
         const initialNodes = initialFlow?.nodes?.length
             ? initialFlow.nodes.map((node) => {
-                const fallbackAllowInterrupt = specAllowInterrupt(node.type, bySpecName) ?? false;
+                const fallbackAllowInterrupt = defaultInterrupt(node.type, bySpecName);
                 return {
                     ...node,
                     data: {
@@ -417,8 +401,8 @@ export const useWorkflowState = ({
         }
     }, [workflowId, user, applyWorkflowErrors]);
 
-    // Save workflow function. Returns version info from the API response.
-    const saveWorkflow = useCallback(async (updateWorkflowDefinition: boolean = true): Promise<SavedVersion | undefined> => {
+    // Save the graph and report the server snapshot, just like settings saves.
+    const saveWorkflow = useCallback(async (updateWorkflowDefinition: boolean = true): Promise<void> => {
         if (editingDisabled || !user?.id || !rfInstance.current) return;
         // Read nodes/edges from the Zustand store (synchronously up-to-date)
         // and viewport from the ReactFlow instance to build the flow object.
@@ -445,7 +429,6 @@ export const useWorkflowState = ({
         }
         const viewport = rfInstance.current.getViewport();
         const flow = { nodes: currentNodes, edges: currentEdges, viewport };
-        let result: SavedVersion | undefined;
         let saveSucceeded = false;
         try {
             const response = await updateWorkflowApiV1WorkflowWorkflowIdPut({
@@ -481,10 +464,7 @@ export const useWorkflowState = ({
                         | undefined;
                     if (wf?.nodes) setNodes(wf.nodes);
                     if (wf?.edges) setEdges(wf.edges);
-                    result = {
-                        versionNumber: response.data.version_number ?? undefined,
-                        versionStatus: response.data.version_status ?? undefined,
-                    };
+                    reportVersion(response.data);
                     saveSucceeded = true;
                 }
             }
@@ -499,8 +479,8 @@ export const useWorkflowState = ({
         if (saveSucceeded) {
             await validateWorkflow();
         }
-        return result;
     }, [
+        reportVersion,
         workflowId,
         workflowName,
         setIsDirty,
@@ -742,6 +722,8 @@ export const useWorkflowState = ({
         workflowValidationErrors,
         templateContextVariables,
         workflowConfigurations,
+        workflowConfigurationDefaults,
+        workflowConfigurationDefaultsLoaded,
         defaultCallDispositions,
         defaultAnswerClassifierPrompt,
         textChatInactivityTimeoutConstraints,

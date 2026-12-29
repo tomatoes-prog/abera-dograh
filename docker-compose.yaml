@@ -147,6 +147,8 @@ services:
   api:
     image: ${REGISTRY:-dograhai}/dograh-api:latest
     environment:
+      # online, bundled (offline snapshot only), or disabled
+      DOGRAH_UPDATES_MODE: "${DOGRAH_UPDATES_MODE:-online}"
       # Core application config
       ENVIRONMENT: "${ENVIRONMENT:-local}"
       LOG_LEVEL: "INFO"
@@ -166,6 +168,8 @@ services:
       # (localhost or a private/reserved IP), the API resolves a running Cloudflare
       # tunnel's URL only when ENABLE_CLOUDFLARE_TUNNEL=true.
       BACKEND_API_ENDPOINT: "${BACKEND_API_ENDPOINT:-}"
+      # The bundled UI listens on 3010, while a standalone Next dev server uses 3000.
+      UI_APP_URL: "${UI_APP_URL:-http://localhost:3010}"
 
       # Database configuration (using containerized postgres)
       DATABASE_URL: "postgresql+asyncpg://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/postgres"
@@ -292,6 +296,7 @@ services:
 
       # Server-side URL (SSR, internal Docker network)
       BACKEND_URL: "${BACKEND_URL:-http://api:8000}"
+      DOGRAH_UPDATES_MODE: "${DOGRAH_UPDATES_MODE:-online}"
       NODE_ENV: "oss"
       UI_DEFAULT_LOCALE: "${UI_DEFAULT_LOCALE:-es-419}"
 

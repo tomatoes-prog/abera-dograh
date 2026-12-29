@@ -1,7 +1,7 @@
 "use client";
 
 import { Loader2 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import { confirmDograhEmailConnect, startDograhEmailConnect, verifyDograhEmailConnect } from "@/client/sdk.gen";
 import type { AccountConnectPoll, EmailConnectStart } from "@/client/types.gen";
@@ -20,6 +20,8 @@ type Props = {
 
 export function EmailDograhAccountConnect({ initialEmail, ready, onConnected, onPendingChange }: Props) {
     const copy = useCopy();
+    const fieldId = useId();
+    const codeInput = useRef<HTMLInputElement>(null);
     const [email, setEmail] = useState(initialEmail);
     const [code, setCode] = useState("");
     const [step, setStep] = useState<"email" | "code" | "connected">("email");
@@ -40,7 +42,18 @@ export function EmailDograhAccountConnect({ initialEmail, ready, onConnected, on
     useEffect(() => {
         pendingCallback.current?.(pending);
     }, [pending]);
-    useEffect(() => () => { generation.current++; abort.current?.abort(); }, []);
+    useEffect(() => {
+        // A new code should replace the rejected one, including on paste.
+        if (error && !busy && codeInput.current) {
+            codeInput.current.focus();
+            codeInput.current.select();
+        }
+    }, [error, busy]);
+    useEffect(() => () => {
+        generation.current++;
+        abort.current?.abort();
+        pendingCallback.current?.(false);
+    }, []);
     useEffect(() => {
         if (!request) return;
         const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -127,21 +140,48 @@ export function EmailDograhAccountConnect({ initialEmail, ready, onConnected, on
 
     if (step === "connected") return <p role="status" className="text-sm">{copy("Connected to ")}{result?.team_name || copy("your Dograh account")}{copy(". Dograh models will use this account's credits.")}</p>;
 
-    return <div className="space-y-4 rounded-lg border p-4">
+    const enteringCode = step === "code" && !verifiedTeam;
+    return <form className="@container max-w-xl space-y-3" onSubmit={event => {
+        event.preventDefault();
+        if (step === "email") void send();
+        else void verify();
+    }}>
+        {enteringCode && <p id={`${fieldId}-destination`} className="text-sm">
+            {copy("We sent a 6-digit code to ")}<span className="font-medium [overflow-wrap:anywhere]">{email.trim()}</span>.
+        </p>}
+        {verifiedTeam && <p role="status" className="text-sm">
+            {busy ? copy("Email verified. Connecting your Dograh account…") : copy("Your email is verified. Retry to finish connecting.")}
+        </p>}
+        <div className="flex flex-col gap-3 @md:flex-row @md:items-end">
+            {step === "email" && <div className="min-w-0 space-y-2 @md:flex-1">
+                <Label htmlFor={`${fieldId}-email`}>{copy("Email address")}</Label>
+                <Input id={`${fieldId}-email`} type="email" required maxLength={254} autoComplete="email"
+                    placeholder={copy("you@example.com")} value={email} disabled={busy || !ready} className="h-10"
+                    onChange={event => { setEmail(event.target.value); setError(null); }} />
+            </div>}
+            {enteringCode && <div className="min-w-0 space-y-2 @md:flex-1">
+                <Label htmlFor={`${fieldId}-code`}>{copy("Verification code")}</Label>
+                <Input ref={codeInput} id={`${fieldId}-code`} aria-describedby={`${fieldId}-destination`}
+                    aria-invalid={Boolean(error)} autoComplete="one-time-code"
+                    inputMode="numeric" autoFocus pattern="[0-9]{6}" required value={code} disabled={busy}
+                    className="h-10 font-mono tracking-widest"
+                    onChange={event => { setCode(event.target.value.replace(/\D/g, "").slice(0, 6)); setError(null); }} />
+            </div>}
+            <Button type="submit" className="h-10" disabled={busy || !ready || (enteringCode && code.length !== 6)}>
+                {busy && <Loader2 aria-hidden="true" className="animate-spin" />}
+                {step === "email" ? (busy ? copy("Sending…") : copy("Send verification code"))
+                    : verifiedTeam ? (busy ? copy("Connecting…") : copy("Retry connection"))
+                    : (busy ? copy("Verifying…") : copy("Verify email"))}
+            </Button>
+        </div>
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-        {step === "email" && <form className="space-y-3" onSubmit={event => { event.preventDefault(); void send(); }}>
-            <div className="space-y-2"><Label htmlFor="dograh-service-email">{copy("Email address")}</Label><Input id="dograh-service-email" type="email" required maxLength={254} autoComplete="email" value={email} onChange={event => setEmail(event.target.value)} disabled={busy || !ready} /></div>
-            <Button type="submit" disabled={busy || !ready}>{busy && <Loader2 className="h-4 w-4 animate-spin" />}{copy("Send verification code")}</Button>
-        </form>}
-        {step === "code" && <form className="space-y-3" onSubmit={event => { event.preventDefault(); void verify(); }}>
-            <p className="text-sm">{verifiedTeam
-                ? busy ? copy("Email verified. Connecting your Dograh account…") : copy("Your email is verified. Retry to finish connecting.")
-                : <>{copy("Enter the 6-digit code we sent to ")}{email.trim()}.</>}</p>
-            {!verifiedTeam && <div className="space-y-2"><Label htmlFor="dograh-email-code">{copy("Verification code")}</Label><Input id="dograh-email-code" autoComplete="one-time-code" inputMode="numeric" autoFocus maxLength={6} pattern="[0-9]{6}" required value={code} onChange={event => setCode(event.target.value)} disabled={busy} className="font-mono tracking-widest" /></div>}
-            <div className="flex flex-wrap gap-2"><Button type="submit" disabled={busy || code.length !== 6}>{busy && <Loader2 className="h-4 w-4 animate-spin" />}{verifiedTeam ? busy ? copy("Connecting…") : copy("Retry connection") : copy("Verify email")}</Button>
-                {!verifiedTeam && <Button type="button" variant="outline" disabled={busy || now < resendAt} onClick={() => void send()}>{copy("Resend code")}{now < resendAt ? ` (${Math.ceil((resendAt - now) / 1000)}s)` : ""}</Button>}
-                <Button type="button" variant="ghost" onClick={reset}>{copy("Change email")}</Button></div>
-        </form>}
-        {(step !== "email" || busy) && <Button variant="ghost" onClick={reset}>{copy("Cancel")}</Button>}
-    </div>;
+        {enteringCode ? <div className="flex flex-wrap items-center justify-between gap-x-3">
+            <Button type="button" variant="link" className="px-0" onClick={reset}>{copy("Change email")}</Button>
+            <Button type="button" variant="link" className="px-0" disabled={busy || now < resendAt} onClick={() => void send()}>
+                {copy("Resend code")}{now < resendAt ? ` (${Math.ceil((resendAt - now) / 1000)}s)` : ""}
+            </Button>
+        </div> : (busy || verifiedTeam) && <Button type="button" variant="link" className="px-0" onClick={reset}>
+            {copy("Cancel")}
+        </Button>}
+    </form>;
 }

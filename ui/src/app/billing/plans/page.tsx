@@ -124,7 +124,7 @@ export default function PlansPage() {
             ) : !platformFee && !dograhModels && !aiMessage ? (
                 <p className="rounded-lg border p-4 text-sm text-muted-foreground">
                     {isOssMode
-                        ? <>{copy("Connect a Dograh account in")} <Link href="/model-configurations" className="font-medium underline underline-offset-2">{copy("Model Configurations")}</Link> {copy("to see its prices.")}</>
+                        ? <>{copy("Connect a Dograh account in")} <Link href="/billing" className="font-medium underline underline-offset-2">{copy("Billing")}</Link> {copy("to see its prices.")}</>
                         : copy("Prices are not available right now.")}
                 </p>
             ) : (

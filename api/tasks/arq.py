@@ -30,6 +30,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import TimeoutError as RedisTimeoutError
 
 from api.services.observability import worker as worker_metrics
+from api.tasks.inline_models import migrate_inline_models
 
 parsed_url = urlparse(REDIS_URL)
 
@@ -73,10 +74,12 @@ REDIS_SETTINGS = RedisSettings(
 
 from api.services.abera.voice_minutes import retry_voice_receipts
 from api.services.campaign.campaign_call_dispatcher import CampaignCallDispatcher
+from api.services.entitlements import is_hosted
 from api.services.pipecat.tracing_config import (
     handle_langfuse_sync,
     load_all_org_langfuse_credentials,
 )
+from api.services.product_updates import sync_product_updates
 from api.services.worker_sync.manager import WorkerSyncManager
 from api.services.worker_sync.protocol import WorkerSyncEventType
 from api.tasks.campaign_tasks import (
@@ -233,6 +236,20 @@ class WorkerSettings:
             minute=set(range(0, 60, 5)),
             second=15,
             run_at_startup=True,
+        ),
+        cron(
+            sync_product_updates,
+            hour=None if is_hosted() else {0, 12},
+            minute=set(range(0, 60, 5)) if is_hosted() else 17,
+            run_at_startup=True,
+            timeout=30,
+        ),
+        cron(
+            migrate_inline_models,
+            minute={0, 15, 30, 45},
+            second=10,
+            run_at_startup=True,
+            timeout=840,
         ),
         cron(sync_managed_rentals, minute=set(range(0, 60, 5)), second=45, timeout=240),
         cron(sweep_builder_runs, minute=set(range(60)), second=45, run_at_startup=True),

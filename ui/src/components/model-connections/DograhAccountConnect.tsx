@@ -1,8 +1,14 @@
 "use client";
 
+import { toast } from "sonner";
+
 import { PageSection } from "@/components/layout/PageLayout";
+import { useAccess } from "@/context/AccessContext";
+import { useAppConfig } from "@/context/AppConfigContext";
+import { useDograhAccount } from "@/context/DograhAccountContext";
 import { useOrgConfig } from "@/context/OrgConfigContext";
 import { useCopy } from "@/i18n/LocaleProvider";
+import { Perm } from "@/lib/access/permissions";
 import { useAuth } from "@/lib/auth";
 
 import { EmailDograhAccountConnect } from "./EmailDograhAccountConnect";
@@ -13,14 +19,27 @@ type ConnectProps = {
     onPendingChange?: (pending: boolean) => void;
 };
 
-/** The Models page section for connecting (or reconnecting) a Dograh account. */
-export function DograhAccountConnect({ onConnected, reconnect = false }: { onConnected: ConnectProps["onConnected"]; reconnect?: boolean }) {
+/** Offer email setup where a workspace owner would otherwise need a service key. */
+export function DograhProviderSetup({ reload }: { reload: () => Promise<void> }) {
+    const { config } = useAppConfig();
+    const { can } = useAccess();
+    if (config?.deploymentMode !== "oss" || !can(Perm.CREDENTIALS_MANAGE)) return null;
+    return <SelfHostedSetup reload={reload} />;
+}
+
+function SelfHostedSetup({ reload }: { reload: () => Promise<void> }) {
     const copy = useCopy();
+    const { status, refresh } = useDograhAccount();
+    const { refreshConfig } = useOrgConfig();
+    if (status !== "missing" && status !== "invalid") return null;
     return <PageSection title={copy("Dograh-managed models")}
-        description={reconnect
+        description={status === "invalid"
             ? copy("Verify your email to reconnect Dograh models.")
-            : copy("Verify your email to connect hosted AI services to this self-hosted installation.")}>
-        <DograhAccountConnectFlow onConnected={onConnected} />
+            : copy("Verify your email to add Dograh as a provider for this workspace. No service key to copy.")}>
+        <DograhAccountConnectFlow onConnected={async () => {
+            toast.success(copy("Dograh account connected"));
+            await Promise.all([reload(), refreshConfig(), refresh()]);
+        }} />
     </PageSection>;
 }
 
