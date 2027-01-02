@@ -148,6 +148,7 @@
     "m98884a5fb7fb": ". For a standalone filter, use parentheses, e.g. ",
     "m36a8ed2ac87b": ". Then add the generated service key in",
     "md99a1a702c91": ". Until you do, calls reach Asterisk but never arrive at Dograh.",
+    "m0b1259fa9f5d": ". Only '{{initial_context.<key>}}' is supported in the hostname. Values resolve from the call's initial context at runtime.",
     "m89bed4b340bd": ". Usage for that service key is visible in app.dograh.com.",
     "m9b5b691a86e3": ". Use an explicit prefix to read only one context.",
     "m197fe898523a": ". Values resolve from tool call arguments or workflow context at runtime.",

@@ -148,6 +148,7 @@
     "m98884a5fb7fb": ". Para un filtro independiente, usa paréntesis, por ejemplo ",
     "m36a8ed2ac87b": ". Luego agrega la clave de servicio generada en",
     "md99a1a702c91": ". Sin esto las llamadas llegan a Asterisk, pero no a Dograh.",
+    "m0b1259fa9f5d": ". Solo se admite '{{initial_context.<key>}}' en el nombre de host. Los valores se resuelven desde el contexto inicial de la llamada en tiempo de ejecución.",
     "m89bed4b340bd": ". Puedes ver el consumo de esa clave en app.dograh.com.",
     "m9b5b691a86e3": ". Usa un prefijo explícito para leer solo un contexto.",
     "m197fe898523a": ". Los valores se obtienen de los argumentos de la herramienta o del contexto del flujo.",

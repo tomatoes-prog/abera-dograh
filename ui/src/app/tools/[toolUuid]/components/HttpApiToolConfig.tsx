@@ -30,8 +30,8 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Textarea } from "@/components/ui/textarea";
+import { useAppConfig } from "@/context/AppConfigContext";
 import { useCopy } from "@/i18n/LocaleProvider";
-
 
 export type HttpBodyFormat = "json" | "form";
 
@@ -91,6 +91,8 @@ export function HttpApiToolConfig({
     onTimeoutMsChange,
 }: HttpApiToolConfigProps) {
     const copy = useCopy();
+    const { config } = useAppConfig();
+    const isOss = config?.deploymentMode === "oss";
     const urlHostnameParameters = extractUrlHostnameParameters(url);
     const urlPathParameters = extractUrlPathParameters(url);
 
@@ -163,7 +165,15 @@ export function HttpApiToolConfig({
                             {urlHostnameParameters.length > 0 && (
                                 <div className="rounded-lg border border-blue-500/20 bg-blue-500/10 p-3 text-sm text-blue-600 flex gap-2 items-start mt-2">
                                     <Info className="h-4 w-4 mt-0.5 shrink-0" />
-                                    <span>{copy("Hostname parameters detected: ")}{urlHostnameParameters.join(", ")}{copy(". Values resolve from tool call arguments or workflow context at runtime.")}</span>
+                                    <span>
+                                        {copy("Hostname parameters detected: ")}
+                                        {urlHostnameParameters.join(", ")}
+                                        {config
+                                            ? isOss
+                                                ? copy(". Values resolve from tool call arguments or workflow context at runtime.")
+                                                : copy(". Only {{initial_context.<key>}} is supported in the hostname. Values resolve from the call's initial context at runtime.")
+                                            : "."}
+                                    </span>
                                 </div>
                             )}
                             {urlPathParameters.length > 0 && (
