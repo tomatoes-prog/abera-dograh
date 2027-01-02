@@ -5,6 +5,8 @@ from typing import Any, Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
+from api.schemas.storage import UploadForm
+
 
 class DocumentUploadRequestSchema(BaseModel):
     """Request schema for initiating document upload."""
@@ -17,10 +19,7 @@ class DocumentUploadRequestSchema(BaseModel):
     )
 
 
-class DocumentUploadResponseSchema(BaseModel):
-    """Response schema containing upload URL and document metadata."""
-
-    upload_url: str = Field(..., description="Signed URL for uploading the file")
+class DocumentUploadResponseSchema(UploadForm):
     document_uuid: str = Field(..., description="Unique identifier for the document")
     s3_key: str = Field(..., description="S3 key where file should be uploaded")
 

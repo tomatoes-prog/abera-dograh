@@ -36,6 +36,23 @@ const initializeSentry = async () => {
   }
 };
 
+// An invitation link is a credential: /invite/<token> lets its holder join a
+// workspace. Keep the token out of every URL an event carries.
+const INVITE_TOKEN = /\/invite\/[^/?#]+/g;
+const redactInviteTokens = (values: Record<string, unknown> | undefined) => {
+  for (const [key, value] of Object.entries(values ?? {})) {
+    if (typeof value === "string" && value.includes("/invite/")) {
+      values![key] = value.replace(INVITE_TOKEN, "/invite/[redacted]");
+    }
+  }
+};
+export const withoutInviteTokens = <T extends { properties?: Record<string, unknown>; $set?: Record<string, unknown>; $set_once?: Record<string, unknown> } | null>(event: T): T => {
+  redactInviteTokens(event?.properties);
+  redactInviteTokens(event?.$set);
+  redactInviteTokens(event?.$set_once);
+  return event;
+};
+
 const initializePostHog = async () => {
   try {
     const response = await fetch('/api/config/posthog', { cache: 'no-store' });
@@ -49,6 +66,7 @@ const initializePostHog = async () => {
         capture_pageview: false,
         capture_pageleave: false,
         capture_exceptions: false,
+        before_send: withoutInviteTokens,
         cross_subdomain_cookie: false,
         persistence: 'memory',
       });

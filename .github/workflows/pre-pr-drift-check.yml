@@ -8,6 +8,7 @@ on:
       - "ui/**"
       - "pipecat/**"
       - "scripts/dump_docs_openapi.py"
+      - "scripts/generate_ui_client.py"
       - "scripts/format.sh"
       - "docs/api-reference/openapi.json"
       - ".github/workflows/pre-pr-drift-check.yml"
@@ -24,8 +25,9 @@ jobs:
     steps:
       - name: Checkout repo (with pipecat submodule)
         uses: actions/checkout@v4
-        with:
-          submodules: recursive
+
+      - name: Fetch public Pipecat dependency
+        run: git submodule update --init --recursive -- pipecat
 
       - name: Set up Python 3.13
         uses: actions/setup-python@v5
@@ -74,8 +76,12 @@ jobs:
         env:
           DATABASE_URL: postgresql+asyncpg://dummy:dummy@localhost/dummy
           REDIS_URL: redis://localhost:6379/0
-          ENABLE_AWS_S3: "false"
-          MINIO_PUBLIC_ENDPOINT: http://localhost:9000
+          S3_BUCKET: test-only-openapi-bucket
+          AWS_DEFAULT_REGION: us-east-2
+          ENABLE_DOGRAH_MPS: "false"
+          ENABLE_TELEMETRY: "false"
+          AWS_EC2_METADATA_DISABLED: "true"
+          OSS_JWT_SECRET: "test-only-secret-never-use-in-production-64-chars"
           DEPLOYMENT_MODE: oss
         run: python -u -m scripts.dump_docs_openapi
 
@@ -88,9 +94,30 @@ jobs:
           fi
           echo "OpenAPI spec is in sync."
 
+      - name: Generate UI API client
+        working-directory: ui
+        env:
+          DATABASE_URL: postgresql+asyncpg://dummy:dummy@localhost/dummy
+          REDIS_URL: redis://localhost:6379/0
+          S3_BUCKET: test-only-openapi-bucket
+          ENABLE_AWS_S3: "false"
+          MINIO_PUBLIC_ENDPOINT: http://localhost:9000
+          DEPLOYMENT_MODE: oss
+        run: npm run generate-client
+
+      - name: Check for UI API client drift
+        run: |
+          if [ -n "$(git status --porcelain -- ui/src/client)" ]; then
+            git status --short -- ui/src/client
+            echo "::error::ui/src/client is out of sync with the FastAPI app."
+            echo "Run 'npm run generate-client' inside ui/ locally (with the api venv active and api/.env sourced) and commit the result."
+            exit 1
+          fi
+          echo "UI API client is in sync."
+
   notify-slack-failure:
     needs: drift-check
-    if: ${{ always() && needs.drift-check.result == 'failure' }}
+    if: ${{ always() && vars.ENABLE_WORKFLOW_NOTIFICATIONS == 'true' && needs.drift-check.result == 'failure' }}
     runs-on: ubuntu-latest
     env:
       SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}

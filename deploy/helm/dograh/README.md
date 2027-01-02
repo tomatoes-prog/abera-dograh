@@ -16,8 +16,9 @@ exercised against a live cluster.
 cd deploy/helm/dograh
 
 # Install with defaults (all internal deps, Gateway API exposure).
-# The bundled Postgres/Redis are in-chart manifests on official upstream
-# images — no `helm dependency` / subchart pull step needed.
+# The bundled Postgres/Redis/MinIO are in-chart manifests (official Postgres and
+# Redis images, dograh's MinIO build) — no `helm dependency` / subchart pull step
+# needed.
 helm install dograh . \
   --set storage.s3.bucket=your-private-dograh-bucket \
   --set secrets.ossJwtSecret="$(openssl rand -hex 32)" \
@@ -27,6 +28,30 @@ helm install dograh . \
 
 See `examples/values-single-node.yaml`, `examples/values-managed.yaml`,
 and `examples/values-aws.yaml` for topology-specific overrides.
+
+### Upgrading S3 storage settings
+
+Set `storage.mode` to `s3` to switch from bundled MinIO to AWS S3. Replace
+the example bucket and region with your own.
+
+```yaml
+storage:
+  mode: s3
+  s3:
+    bucket: dograh-voice-audio
+    region: us-east-1
+```
+
+Leave both endpoints blank for AWS S3. During upgrades, the chart ignores
+legacy `storage.s3.publicEndpoint` bucket URLs such as
+`https://dograh-voice-audio.s3.amazonaws.com` and
+`https://s3.us-east-1.amazonaws.com/dograh-voice-audio` so the SDK adds
+the bucket only once.
+
+If you set `storage.s3.endpoint` for API and worker traffic, set
+`storage.s3.publicEndpoint` to a browser-reachable service origin without
+the bucket name, or leave it blank to share the worker endpoint. The chart
+rejects an AWS bucket URL paired with a custom worker endpoint.
 
 ## Architecture summary
 
@@ -77,9 +102,21 @@ silent. Each is exposed in `values.yaml` for operator override.
 - **Singleton replica counts: hard-coded.** No `replicaCount` knob
   exposed on ari-manager / campaign-orchestrator. Prevents accidental
   `kubectl scale` corrupting in-memory dedup state.
-- **Private S3 storage.** Supply an existing bucket and workload IAM role.
-  The application issues temporary signed reads; there is no public file route.
-- **NetworkPolicy: not in v1.** TODO below.
+- **MinIO browser exposure: shared host, path prefix `/voice-audio/`.**
+  Mirrors current nginx behavior. Operators wanting a separate
+  hostname can override by editing `httproute-minio.yaml` or
+  `ingress.yaml` post-install.
+- **Backend egress policy.** Set `workloadEgress` to Kubernetes NetworkPolicy
+  egress rules for web, ARQ, campaign and ARI pods. Configure the CNI to enforce
+  the policy. Allow UDP and TCP port 53 to the DNS resolver your pods use,
+  along with the private dependencies your installation uses. An empty
+  list omits the policy.
+- **Enterprise live calls: web pods reach each other directly.** Each web
+  pod sets `LIVE_CALLS_BIND_IP` to its own pod IP and serves its live calls
+  to the other web pods on an OS-assigned TCP port. Allow that traffic
+  between web pods if you set `workloadEgress` or any ingress policy, and
+  keep those ports off Services and the ingress. Community installs open
+  no such listener.
 - **ServiceMonitor / Prometheus: not in v1.** TODO below.
 - **TURN TLS (turns://): not in v1.** Original docker-compose exposed
   port 5349 but never wired certs. Chart scopes v1 to plain TURN.
@@ -101,8 +138,6 @@ volume. The remaining `/tmp` uses (`audio_file_cache.py`,
   HA. Until then, replicas remain hard-coded to 1.
 - **Connection-count HPA metric.** Expose active WS sessions per pod
   (Prometheus or KEDA) and replace CPU/memory HPA target.
-- **NetworkPolicy.** Add default-deny + explicit egress to Postgres,
-  Redis, S3, and (for ari-manager) Asterisk.
 - **ServiceMonitor.** First-class Prometheus integration once
   observability stack is selected.
 - **TURN TLS (turns://).** Wire certificate paths through coturn config

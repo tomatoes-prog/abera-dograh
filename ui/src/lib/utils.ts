@@ -1,9 +1,12 @@
 import { type ClassValue, clsx } from "clsx"
 import { twMerge } from "tailwind-merge"
 
-import { getAuthUserApiV1UserAuthUserGet } from "@/client/sdk.gen";
-import { getWorkflowCountApiV1WorkflowCountGet } from "@/client/sdk.gen";
-import { impersonateApiV1SuperuserImpersonatePost } from "@/client/sdk.gen";
+import {
+  getAccessContextApiV1UserAccessGet,
+  getWorkflowCountApiV1WorkflowCountGet,
+} from "@/client/sdk.gen";
+import { hostedLandingPage } from "@/hosted";
+import { Perm } from "@/lib/access/permissions";
 import { detailFromError } from "@/lib/apiError";
 
 export function cn(...inputs: ClassValue[]) {
@@ -37,178 +40,44 @@ export function debounce<T extends (...args: unknown[]) => unknown>(func: T, wai
   };
 }
 
-export async function getRedirectUrl(token: string, permissions: { id: string }[] = []) {
-  console.log('[getRedirectUrl] Called with:', {
-    hasToken: !!token,
-    tokenLength: token?.length,
-    permissionsCount: permissions.length,
-    permissions: permissions.map(p => p.id)
-  });
+/** Where / and /after-sign-in send a signed-in user. */
+export async function getRedirectUrl(token: string): Promise<string> {
+  const headers = { Authorization: `Bearer ${token}` };
   try {
-    console.log('[getRedirectUrl] Calling getAuthUserApiV1UserAuthUserGet...');
-    const authUser = await getAuthUserApiV1UserAuthUserGet({
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
-    });
-    console.log('[getRedirectUrl] Auth user response:', {
-      hasData: !!authUser.data,
-      isSuperuser: authUser.data?.is_superuser,
-      userId: authUser.data?.id
-    });
-    if (authUser.data?.is_superuser) {
-      console.log('[getRedirectUrl] User is superuser, redirecting to /superadmin');
-      return "/superadmin";
-    }
-
-    const hasAdminPermission = permissions.some(p => p.id === 'admin');
-    console.log('[getRedirectUrl] Admin permission check:', { hasAdminPermission });
-
-  // If the user doesn't have admin permissions, redirect them to
-  // usage page
-  if (!hasAdminPermission) {
-    console.log('[getRedirectUrl] No admin permission, redirecting to /usage');
-    return "/usage";
+    const hosted = await hostedLandingPage(headers);
+    if (hosted) return hosted;
+  } catch {
+    // The optional hosted lookup must not prevent workspace sign-in.
   }
 
-  // Check if user has any workflows
   try {
-    console.log('[getRedirectUrl] Checking for existing workflows...');
-    const countResponse = await getWorkflowCountApiV1WorkflowCountGet({
-      headers: {
-        Authorization: `Bearer ${token}`,
-      },
-    });
-
-    console.log('[getRedirectUrl] Found workflows:', {
-      total: countResponse.data?.total,
-      active: countResponse.data?.active
-    });
-
-    if (countResponse.data && countResponse.data.active > 0) {
-      console.log('[getRedirectUrl] User has workflows, redirecting to /workflow');
-      return "/workflow";
-    } else {
-      console.log('[getRedirectUrl] No workflows found, redirecting to /workflow/create');
-      return "/workflow/create";
-    }
+    return await landingPageForRole(headers);
   } catch (error) {
-    console.error('[getRedirectUrl] Error checking workflows:', error);
-    // If we can't check workflows, default to /workflow/create
-    console.log('[getRedirectUrl] Defaulting to /workflow/create due to error');
-    return "/workflow/create";
-  }
-  } catch (error) {
-    console.error("[getRedirectUrl] Failed to fetch auth user:", error);
-    // Re-throw the error so the caller can handle it
-    throw error;
+    // Every built-in role can read agents, so the agent list is the safest
+    // guess when the role or the agent count is unknown.
+    console.error("[getRedirectUrl] Could not choose a landing page:", error);
+    return "/workflow";
   }
 }
 
-
-/**
- * Centralised impersonation logic to avoid code duplication between pages.
- *
- * It performs the super-admin impersonate request, sends the Stack tokens to
- * the target-domain helper route, and optionally redirects the browser to the
- * supplied path.
- */
-export async function impersonateAsSuperadmin(params: {
-  accessToken: string;
-  userId?: number;
-  providerUserId?: string;
-  email?: string;
-  redirectPath?: string;
-  /**
-   * If true the browser opens the impersonated session in a **new tab**
-   * (via `window.open`). Defaults to `false` which navigates in the current tab.
-   */
-  openInNewTab?: boolean;
-}): Promise<void> {
-  const {
-    accessToken: adminAccessToken,
-    userId,
-    providerUserId,
-    email,
-    redirectPath,
-    openInNewTab = false,
-  } = params;
-  const targetWindow = openInNewTab ? window.open('', '_blank') : null;
-  if (targetWindow) {
-    targetWindow.opener = null;
+async function landingPageForRole(headers: { Authorization: string }): Promise<string> {
+  const access = await getAccessContextApiV1UserAccessGet({ headers });
+  if (!access.data) {
+    throw new Error(detailFromError(access.error, "Could not load access context"));
   }
-  if (openInNewTab && !targetWindow) {
-    throw new Error('Unable to open impersonation tab. Please allow pop-ups and try again.');
+  const permissions = access.data.permissions ?? [];
+  // No workspace selected, or a role that cannot see agents: the workspace
+  // page is where they can pick, create or leave one.
+  if (!access.data.workspace || !permissions.includes(Perm.WORKFLOWS_READ)) {
+    return "/workspace";
+  }
+  if (!permissions.includes(Perm.WORKFLOWS_WRITE)) {
+    return "/workflow";
   }
 
-  // Build request body depending on which identifier we have.
-  const body: Record<string, unknown> = {};
-  if (userId !== undefined) {
-    body.user_id = userId;
+  const count = await getWorkflowCountApiV1WorkflowCountGet({ headers });
+  if (!count.data) {
+    throw new Error(detailFromError(count.error, "Could not count agents"));
   }
-  if (providerUserId !== undefined) {
-    body.provider_user_id = providerUserId;
-  }
-  if (email !== undefined) {
-    body.email = email;
-  }
-
-  if (Object.keys(body).length === 0) {
-    targetWindow?.close();
-    throw new Error('Either userId, providerUserId, or email must be provided');
-  }
-
-  let resp: Awaited<ReturnType<typeof impersonateApiV1SuperuserImpersonatePost>>;
-  try {
-    resp = await impersonateApiV1SuperuserImpersonatePost({
-      body,
-      headers: {
-        Authorization: `Bearer ${adminAccessToken}`,
-      },
-    });
-  } catch (error) {
-    targetWindow?.close();
-    throw error;
-  }
-
-  if (resp.error) {
-    targetWindow?.close();
-    throw new Error(detailFromError(resp.error, 'Failed to impersonate user'));
-  }
-
-  const refreshToken = resp.data?.refresh_token;
-  if (!refreshToken) {
-    targetWindow?.close();
-    throw new Error('No refresh token returned from impersonate');
-  }
-
-  // ---------------------------------------------------------------------------------
-  // Instead of setting the cookie here (which would also affect the superadmin
-  // sub-domain), redirect the browser to the dedicated impersonation helper route
-  // (served from the target sub-domain, e.g. app.dograh.com). The route will set the
-  // cookie for the *current* sub-domain only and then forward the user to the final
-  // destination.
-  // ---------------------------------------------------------------------------------
-
-  // Determine the base URL that should handle the impersonation cookie. Configured
-  // via NEXT_PUBLIC_APP_URL (e.g. https://app.dograh.com); falls back to the current
-  // origin (e.g. localhost, staging, or already on the app).
-  const appBaseUrl = process.env.NEXT_PUBLIC_APP_URL || window.location.origin;
-
-  const finalRedirect = redirectPath ?? '/workflow';
-
-  // Build the redirect URL to the helper route, passing along the refresh token and
-  // the final destination.
-  const impersonateUrl = new URL('/impersonate', appBaseUrl);
-  impersonateUrl.searchParams.set('refresh_token', refreshToken);
-  impersonateUrl.searchParams.set('redirect_path', finalRedirect);
-
-  if (openInNewTab) {
-    if (!targetWindow) {
-      throw new Error('Unable to open impersonation tab. Please allow pop-ups and try again.');
-    }
-    targetWindow.location.href = impersonateUrl.toString();
-  } else {
-    window.location.href = impersonateUrl.toString();
-  }
+  return count.data.active > 0 ? "/workflow" : "/workflow/create";
 }

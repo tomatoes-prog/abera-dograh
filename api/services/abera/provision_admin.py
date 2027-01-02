@@ -13,6 +13,7 @@ import re
 
 from api.constants import DEPLOYMENT_MODE
 from api.db import db_client
+from api.services.authz.permissions import Role
 from api.utils.auth import hash_password
 
 SUBSCRIPTION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{2,100}$")
@@ -45,7 +46,9 @@ async def provision_admin(
         raise RuntimeError("Admin email belongs to another organization")
     if user.is_superuser:
         raise RuntimeError("Abera tenant admin cannot be a platform superuser")
-    await db_client.add_user_to_organization(user.id, organization.id)
+    await db_client.add_user_to_organization(
+        user.id, organization.id, role=Role.OWNER.value
+    )
     if user.selected_organization_id != organization.id:
         await db_client.update_user_selected_organization(user.id, organization.id)
     return organization.id

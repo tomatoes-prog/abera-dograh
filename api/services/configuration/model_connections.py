@@ -26,13 +26,22 @@ from api.schemas.model_connections import (
     ModelConfigurationSpec,
 )
 from api.services.configuration.check_validity import UserConfigurationValidator
+from api.services.configuration.model_destinations import (
+    validate_provider_origin,
+    validate_service_destinations,
+)
 from api.services.configuration.registry import (
     REGISTRY,
     ServiceType,
     get_provider_definition,
     get_service_configuration,
 )
-from api.utils.url_security import validate_user_configured_service_url
+from api.utils.url_security import (
+    Destination,
+    hosted,
+    parse_destination,
+    validate_user_configured_service_url,
+)
 
 ROLES = ("llm", "stt", "tts", "realtime", "embeddings")
 DEFAULT_KEY = OrganizationConfigurationKey.MODEL_CONFIGURATION_DEFAULT_UUID.value
@@ -160,6 +169,11 @@ def _model_connection_catalog(registry, allow_dograh):
                 for key, value in properties.items()
                 if key not in CREDENTIAL_FIELDS | CONNECTION_FIELDS | {"provider"}
             }
+            # Pydantic omits factory defaults from JSON Schema. The editor
+            # must compare an omitted provider_order and [] identically.
+            for key, field in cls.model_fields.items():
+                if key in settings and field.default_factory is list:
+                    settings[key].setdefault("default", [])
             providers[provider.id] = {
                 "title": provider.title,
                 "credential_fields": {
@@ -193,12 +207,15 @@ def _validate_connection_urls(connection_settings):
         url = connection_settings.get(field)
         if url:
             try:
+                if not isinstance(url, str):
+                    raise ValueError("Invalid model endpoint")
+                # OSS also keeps secrets out of public connection settings.
+                parsed = urlparse(url)
                 if (
-                    not isinstance(url, str)
-                    or urlparse(url).username
-                    or urlparse(url).password
-                    or urlparse(url).query
-                    or urlparse(url).fragment
+                    parsed.username
+                    or parsed.password
+                    or parsed.query
+                    or parsed.fragment
                 ):
                     raise ValueError(
                         "Connection URLs cannot contain credentials, queries or fragments"
@@ -249,9 +266,10 @@ def validate_provider_connection(provider, credentials, connection_settings):
                 {**payload, "provider": schema.model_fields["provider"].default}
             )
             _check_required_credentials(service)
-            return service
         except (ValidationError, HTTPException):
             continue
+        _check_model_destinations(service, role="connection")
+        return service
     raise _invalid(
         "Connection credentials or connection settings are incomplete or invalid"
     )
@@ -266,7 +284,9 @@ async def validate_provider_connection_credentials(
     created_by,
 ):
     """Check credentials only on connection writes, never during resolution."""
-    service = validate_provider_connection(provider, credentials, connection_settings)
+    service = await run_in_threadpool(
+        validate_provider_connection, provider, credentials, connection_settings
+    )
     if _provider(provider) == "openai_compatible":
         return  # Probe only with a configured embedding model, below.
     try:
@@ -362,6 +382,23 @@ def dograh_model_configuration_spec(connection_uuid) -> dict:
     }
 
 
+def dograh_key_connection_uuids(configuration: dict) -> list[str]:
+    """The connections a configuration's Dograh key is read from, in order.
+
+    Mirrors ``get_dograh_service_api_key``: the first active role served by a
+    Dograh connection supplies the key Dograh's features run on.
+    """
+    active = _active_roles(configuration.get("mode"))
+    uuids = []
+    for role in ("llm", "tts", "stt", "embeddings"):
+        selection = configuration.get(role)
+        if role in active and isinstance(selection, dict):
+            uuid = selection.get("provider_connection_uuid")
+            if uuid:
+                uuids.append(str(uuid))
+    return uuids
+
+
 async def get_default_model_configuration(organization_id):
     row = await db_client.get_configuration(organization_id, DEFAULT_KEY)
     if row is None or not row.value:
@@ -378,7 +415,110 @@ async def resolve_model_configuration(
     preferred_dograh_key=None,
     default_row=None,
 ):
-    default = default_row or await get_default_model_configuration(organization_id)
+    connections = {}
+    config, provenance = await _compose_model_configuration(
+        organization_id,
+        workflow_override,
+        api_override,
+        pre_call_override,
+        connections=connections,
+        default_row=default_row,
+    )
+    return await _resolve_spec(
+        organization_id,
+        config,
+        provenance,
+        connections,
+        preferred_dograh_key=preferred_dograh_key,
+    )
+
+
+def is_inline_model_configuration(value) -> bool:
+    """A self-contained workflow specifies every inheritable choice, including off."""
+    if isinstance(value, ModelConfigurationOverride):
+        value = value.model_dump(mode="json", exclude_unset=True)
+    if (
+        not isinstance(value, dict)
+        or not {"mode", "embeddings", "llm_fallback"} <= value.keys()
+    ):
+        return False
+    if "model_configuration_uuid" in value or not value.get("llm_fallback"):
+        return False
+    try:
+        ModelConfigurationSpec.model_validate(value)
+    except ValidationError:
+        return False
+    return True
+
+
+@dataclass
+class ModelCatalog:
+    """Active rows from one locked workspace. Never persist the hydrated services."""
+
+    organization_id: int
+    default_uuid: str | None
+    named: dict
+    connections: dict
+
+    def named_row(self, uuid):
+        if not isinstance(uuid, str) or uuid not in self.named:
+            raise HTTPException(status_code=404, detail="Model configuration not found")
+        return self.named[uuid]
+
+    async def inline(self, override):
+        """Use exactly the run-time merge, before resolving keys or service defaults."""
+        if not self.default_uuid and not override:
+            return None
+        config, _ = await _compose_model_configuration(
+            self.organization_id,
+            override,
+            None,
+            None,
+            connections=self.connections,
+            catalog=self,
+        )
+        spec = ModelConfigurationSpec.model_validate(config)
+        result = {"mode": spec.mode, "embeddings": None, "llm_fallback": {"rules": []}}
+        for role in ROLES:
+            selection = getattr(spec, role)
+            if selection is not None:
+                result[role] = selection.model_dump(mode="json")
+        if spec.llm_fallback and spec.llm_fallback.rules:
+            result["llm_fallback"] = spec.llm_fallback.model_dump(
+                mode="json", exclude_unset=True
+            )
+        # Validate the exact payload being written against local provider schemas,
+        # active accounts, billing key pools, fallback targets and destination policy.
+        inline = ModelConfigurationOverride.model_validate(result).model_dump(
+            mode="json", exclude_unset=True
+        )
+        await _resolve_spec(
+            self.organization_id, inline, [], self.connections, allow_lookup=False
+        )
+        # Keep an already self-contained document byte-for-byte, including
+        # omitted service defaults and the optional fallback version.
+        return override if is_inline_model_configuration(override) else inline
+
+
+async def _compose_model_configuration(
+    organization_id,
+    workflow_override,
+    api_override,
+    pre_call_override,
+    *,
+    connections,
+    default_row=None,
+    catalog=None,
+):
+    default = None
+    if not is_inline_model_configuration(workflow_override):
+        if catalog is not None:
+            if catalog.default_uuid:
+                default = catalog.named_row(catalog.default_uuid)
+        else:
+            default = default_row or await get_default_model_configuration(
+                organization_id
+            )
     config = deepcopy(default.configuration) if default else {}
     provenance = (
         [
@@ -391,11 +531,14 @@ async def resolve_model_configuration(
         if default
         else []
     )
-    connections = {}
 
     async def get_connection(uuid):
         uuid = str(uuid)
         if uuid not in connections:
+            if catalog is not None:
+                raise HTTPException(
+                    status_code=404, detail="Provider connection not found"
+                )
             connections[uuid] = await _connection(organization_id, uuid)
         return connections[uuid]
 
@@ -417,7 +560,11 @@ async def resolve_model_configuration(
         patch = patch.model_dump(mode="json", exclude_unset=True)
         named_uuid = patch.pop("model_configuration_uuid", None)
         if named_uuid:
-            row = await _named(organization_id, named_uuid)
+            row = (
+                catalog.named_row(named_uuid)
+                if catalog
+                else await _named(organization_id, named_uuid)
+            )
             config = deepcopy(row.configuration)
             provenance.append(
                 {
@@ -429,13 +576,7 @@ async def resolve_model_configuration(
         else:
             provenance.append({"source": source})
         await _apply_model_patch(config, patch, get_connection)
-    return await _resolve_spec(
-        organization_id,
-        config,
-        provenance,
-        connections,
-        preferred_dograh_key=preferred_dograh_key,
-    )
+    return config, provenance
 
 
 def _active_roles(mode):
@@ -583,6 +724,7 @@ async def _resolve_spec(
     connections,
     *,
     preferred_dograh_key=None,
+    allow_lookup=True,
 ):
     try:
         spec = (
@@ -605,6 +747,10 @@ async def _resolve_spec(
             continue
         uuid = str(selection.provider_connection_uuid)
         if uuid not in connections:
+            if not allow_lookup:
+                raise HTTPException(
+                    status_code=404, detail="Provider connection not found"
+                )
             connections[uuid] = await _connection(organization_id, uuid)
         row = connections[uuid]
         if (
@@ -724,6 +870,23 @@ async def _resolve_spec(
     )
 
 
+def _check_model_destinations(service, role):
+    """Check effective settings without doing DNS during catalog reads."""
+    if not hosted():
+        return
+    try:
+        validate_service_destinations(service)
+        provider = _provider(service.provider)
+        for field in ("base_url", "endpoint"):
+            url = getattr(service, field, None)
+            if not url:
+                continue
+            parse_destination(url, Destination.MODEL, field)
+            validate_provider_origin(url, provider, role=role)
+    except ValueError:
+        raise _invalid("Invalid model service destination") from None
+
+
 def _build_service(role, provider, credentials, connection_settings, settings):
     schema = _schema(role, provider)
     payload = {
@@ -736,6 +899,7 @@ def _build_service(role, provider, credentials, connection_settings, settings):
             {**payload, **settings, "provider": schema.model_fields["provider"].default}
         )
         _check_required_credentials(service)
+        _check_model_destinations(service, role)
         return service
     except ValidationError as exc:
         raise _validation_failure(role, exc) from None
@@ -759,9 +923,24 @@ async def hydrate_model_configuration_snapshot(organization_id, snapshot):
                 organization_id, uuid, active_only=False
             )
         row = connections[uuid]
-        runtime_provider = _schema(role, row.provider).model_fields["provider"].default
+        fields = _schema(role, row.provider).model_fields
+        runtime_provider = fields["provider"].default
         if runtime_provider != selection["provider"]:
             raise _invalid("Prepared provider does not match connection")
+        if hosted():
+            # Snapshots pin model settings, but use the connection's current
+            # secrets. Never pair rotated keys with a retired endpoint.
+            if selection["settings"].keys() & (CONNECTION_FIELDS | CREDENTIAL_FIELDS):
+                raise _invalid("Invalid prepared service settings")
+            for name in ("base_url", "endpoint"):
+                if name in fields:
+                    default = fields[name].get_default()
+                    if selection["connection_settings"].get(
+                        name, default
+                    ) != row.connection_settings.get(name, default):
+                        raise _invalid(
+                            "Prepared model endpoint changed. Prepare the run again."
+                        )
         credentials = deepcopy(row.credentials)
         index = selection.get("api_key_index")
         if index is not None:

@@ -7,6 +7,7 @@ import { getPresignedUploadUrlApiV1S3PresignedUploadUrlPost } from '@/client/sdk
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { useCopy } from "@/i18n/LocaleProvider";
+import { MAX_UPLOAD_BYTES, uploadToStorage } from '@/lib/directUpload';
 import logger from '@/lib/logger';
 
 
@@ -14,8 +15,6 @@ interface CsvUploadSelectorProps {
   onFileUploaded: (fileKey: string, fileName: string) => void;
   selectedFileName?: string;
 }
-
-const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
 
 export default function CsvUploadSelector({ onFileUploaded, selectedFileName }: CsvUploadSelectorProps) {
     const copy = useCopy();
@@ -34,7 +33,7 @@ export default function CsvUploadSelector({ onFileUploaded, selectedFileName }: 
     }
 
     // Validate file size
-    if (file.size > MAX_FILE_SIZE) {
+    if (file.size > MAX_UPLOAD_BYTES.campaignCsv) {
       toast.error(copy("File size must be less than 10MB"));
       return;
     }
@@ -43,8 +42,8 @@ export default function CsvUploadSelector({ onFileUploaded, selectedFileName }: 
     setUploadProgress(0);
 
     try {
-      // Step 1: Request presigned upload URL
-      logger.info('Requesting presigned upload URL for:', file.name);
+      // Step 1: Request signed upload form
+      logger.info('Requesting upload form for:', file.name);
       const { data: presignedData, error } = await getPresignedUploadUrlApiV1S3PresignedUploadUrlPost({
         body: {
           file_name: file.name,
@@ -57,20 +56,10 @@ export default function CsvUploadSelector({ onFileUploaded, selectedFileName }: 
         throw new Error('Failed to get upload URL');
       }
 
-      logger.info('Received presigned URL, uploading file...');
+      logger.info('Received upload form, uploading file...');
 
       // Step 2: Upload file directly to S3/MinIO
-      const uploadResponse = await fetch(presignedData.upload_url, {
-        method: 'PUT',
-        body: file,
-        headers: {
-          'Content-Type': 'text/csv',
-        },
-      });
-
-      if (!uploadResponse.ok) {
-        throw new Error('Failed to upload file to storage');
-      }
+      await uploadToStorage(presignedData, file);
 
       setUploadProgress(100);
       logger.info('File uploaded successfully, file_key:', presignedData.file_key);

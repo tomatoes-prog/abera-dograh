@@ -1,13 +1,15 @@
 "use client";
 
 import {
+    ArrowRight,
     ChevronLeft,
     ChevronRight,
     CircleDollarSign,
     CreditCard,
-    ExternalLink,
+    FileText,
     Info,
     RefreshCw,
+    Tag,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -16,9 +18,11 @@ import { toast } from "sonner";
 
 import { createMpsCreditPurchaseUrlApiV1OrganizationsUsageMpsCreditsPurchaseUrlPost, getBillingCreditsApiV1OrganizationsBillingCreditsGet } from "@/client/sdk.gen";
 import type { MpsBillingCreditsResponse, MpsCreditLedgerEntryResponse } from "@/client/types.gen";
+import { PageLayout } from "@/components/layout/PageLayout";
+import { DograhAccountConnectFlow } from "@/components/model-connections/DograhAccountConnect";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card";
 import { Progress } from "@/components/ui/progress";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
@@ -29,11 +33,14 @@ import {
     TableHeader,
     TableRow,
 } from "@/components/ui/table";
+import { useAccess } from "@/context/AccessContext";
 import { useAppConfig } from "@/context/AppConfigContext";
+import { useDograhAccount } from "@/context/DograhAccountContext";
 import { useOrgConfig } from "@/context/OrgConfigContext";
 import { useOrganizationTimezone } from "@/hooks/useOrganizationTimezone";
 import { useCopy } from "@/i18n/LocaleProvider";
 import { useUiLocale } from "@/i18n/LocaleProvider";
+import { Perm } from "@/lib/access/permissions";
 import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
 import { getBillingActivity, getBillingDateRange, getBillingPeriod } from "@/lib/billingFilters";
@@ -47,7 +54,7 @@ const LEDGER_PAGE_SIZE = 50;
 
 const formatCredits = (value: number | null | undefined, locale = "en") => (
     (value ?? 0).toLocaleString(locale, {
-        maximumFractionDigits: 2,
+        maximumFractionDigits: 4,
         minimumFractionDigits: 0,
     })
 );
@@ -64,6 +71,10 @@ const formatAmount = (amountMinor?: number | null, currency?: string | null, loc
 };
 
 const metricLabels: Record<string, string> = {
+    agent_builder: "Agent Builder",
+    ai_message: "AI messages",
+    llm_tokens: "LLM usage",
+    llm_provider_cost: "LLM usage",
     voice_minutes: "Voice usage",
     platform_usage: "Platform usage",
 };
@@ -93,7 +104,9 @@ const formatBillableQuantity = (entry: MpsCreditLedgerEntryResponse, locale = "e
         return null;
     }
 
-    const unit = entry.quantity_unit === "minute" ? "min" : entry.quantity_unit;
+    let unit = entry.quantity_unit;
+    if (unit === "minute") unit = "min";
+    if (unit === "message" && entry.billable_quantity !== 1) unit = "messages";
     return `${formatCredits(entry.billable_quantity, locale)} ${unit}`;
 };
 
@@ -104,6 +117,35 @@ const getRunHref = (entry: MpsCreditLedgerEntryResponse) => {
 
     return `/workflow/${entry.workflow_id}/run/${entry.workflow_run_id}`;
 };
+
+/**
+ * Hosted credits belong to the selected workspace. People in several
+ * workspaces otherwise read a new workspace's empty balance as lost credits.
+ */
+function WorkspaceCreditsNote({ workspaceName, empty }: { workspaceName: string | null; empty: boolean }) {
+    const copy = useCopy();
+    const name = workspaceName ?? copy("this workspace");
+    if (empty) {
+        return (
+            <div className="flex gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 dark:border-amber-900/50 dark:bg-amber-950/30">
+                <Info className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-600 dark:text-amber-400" />
+                <div className="text-sm text-amber-900 dark:text-amber-200">
+                    <p className="font-medium">{workspaceName ? copy("{value0} has no credits", { value0: workspaceName }) : copy("This workspace has no credits")}</p>
+                    <p className="mt-1">{copy("Credits aren't shared between workspaces, so credits in your other workspaces can't be used here. Add credits to this workspace to run calls or agent builder in it.")}</p>
+                </div>
+            </div>
+        );
+    }
+    return (
+        <div className="flex gap-3 rounded-lg border p-4">
+            <Info className="mt-0.5 h-4 w-4 flex-shrink-0 text-muted-foreground" />
+            <div className="text-sm text-muted-foreground">
+                <p className="font-medium text-foreground">{copy("Credits are per workspace")}</p>
+                <p className="mt-1">{copy("This balance can only be used in ")}{name}{copy(". Credits aren't shared between workspaces, so add credits to each workspace you run calls in.")}</p>
+            </div>
+        </div>
+    );
+}
 
 const getPageFromSearchParams = (
     searchParams: { get: (name: string) => string | null },
@@ -120,13 +162,18 @@ export default function BillingPage() {
     const searchParams = useSearchParams();
     const auth = useAuth();
     const { config, loading: configLoading } = useAppConfig();
-    const { orgContext, loading: orgLoading } = useOrgConfig();
+    const { orgContext, loading: orgLoading, refreshConfig } = useOrgConfig();
+    const { access, can } = useAccess();
+    const workspaceName = access?.workspace?.name ?? null;
+    const inSeveralWorkspaces = (access?.workspaces?.length ?? 0) > 1;
     const organizationTimezone = useOrganizationTimezone();
     const [credits, setCredits] = useState<MpsBillingCreditsResponse | null>(null);
     const [loading, setLoading] = useState(true);
     const [refreshKey, setRefreshKey] = useState(0);
     const [fetchError, setFetchError] = useState<string | null>(null);
     const [purchasing, setPurchasing] = useState(false);
+    const [refreshing, setRefreshing] = useState(false);
+    const [connectionPending, setConnectionPending] = useState(false);
     const currentPage = getPageFromSearchParams(searchParams);
     const activity = getBillingActivity(searchParams.get("activity"));
     const period = getBillingPeriod(searchParams.get("period"));
@@ -139,10 +186,26 @@ export default function BillingPage() {
     const hasAppConfig = !configLoading && config !== null;
     const isOssMode = hasAppConfig && config.deploymentMode === "oss";
     const vendorBillingEnabled = config?.dograhMpsEnabled === true;
-    const canPurchaseCredits = vendorBillingEnabled && hasAppConfig && config.deploymentMode !== "oss";
+    const dograh = useDograhAccount(isOssMode);
+    const checkingDograh = isOssMode && (dograh.isChecking || dograh.status === "loading");
+    // The status describes the Dograh key the models run on. Billing belongs to
+    // the account this workspace connected, which stays valid when that key is
+    // replaced or removed, so the balance is still requested and decides.
+    const keyNeedsConnection = isOssMode && (dograh.status === "missing" || dograh.status === "invalid");
     const totalQuota = credits?.total_quota ?? 0;
     const remainingCredits = credits?.remaining_credits ?? 0;
     const usedCredits = credits?.total_credits_used ?? 0;
+    const connectedAccount = credits?.connected_account ?? false;
+    const connectedAccountName = credits?.connected_account_name ?? null;
+    // Only an answer that says so means no account is connected. A request
+    // that failed says nothing, and shows its error instead.
+    const needsDograhConnection = keyNeedsConnection && credits !== null && !connectedAccount;
+    const billingConnected = dograh.status === "connected" || (keyNeedsConnection && connectedAccount);
+    // Self-hosted workspaces have prices only through the account they connected.
+    const showPlans = hasAppConfig && orgContext?.organization_id != null
+        && (!isOssMode || connectedAccount);
+    const canPurchaseCredits = hasAppConfig && config.backendStatus === "reachable"
+        && (!isOssMode || (!checkingDograh && billingConnected));
     const usagePercent = totalQuota > 0 ? Math.min(100, Math.round((usedCredits / totalQuota) * 100)) : 0;
 
     const ledgerEntries = useMemo(() => credits?.ledger_entries ?? [], [credits?.ledger_entries]);
@@ -151,11 +214,13 @@ export default function BillingPage() {
     const ledgerTotalPages = credits?.total_pages ?? 0;
 
     useEffect(() => {
-        if (auth.loading || configLoading || orgLoading) {
+        if (auth.loading || configLoading || orgLoading || checkingDograh) {
             return;
         }
 
         if (!auth.isAuthenticated) {
+            setCredits(null);
+            setFetchError(null);
             setLoading(false);
             return;
         }
@@ -199,10 +264,18 @@ export default function BillingPage() {
         };
         void fetchCredits();
         return () => controller.abort();
-    }, [auth.isAuthenticated, auth.loading, configLoading, orgLoading, orgContext?.organization_id, vendorBillingEnabled, isOssMode, currentPage, activity, startDate, endDate, organizationTimezone, refreshKey, copy]);
+    }, [auth.isAuthenticated, auth.loading, configLoading, orgLoading, checkingDograh, keyNeedsConnection,
+        orgContext?.organization_id, vendorBillingEnabled, isOssMode, currentPage, activity,
+        startDate, endDate, organizationTimezone, refreshKey, copy]);
 
-    const handleRefresh = () => {
-        setRefreshKey(value => value + 1);
+    const handleRefresh = async () => {
+        setRefreshing(true);
+        try {
+            if (isOssMode) await dograh.refresh();
+            setRefreshKey(value => value + 1);
+        } finally {
+            setRefreshing(false);
+        }
     };
 
     const updateUrlParams = useCallback((updates: Record<string, string | null>, resetPage = true) => {
@@ -233,6 +306,7 @@ export default function BillingPage() {
         setPurchasing(true);
         try {
             const response = await createMpsCreditPurchaseUrlApiV1OrganizationsUsageMpsCreditsPurchaseUrlPost();
+            if (response.error) throw new Error(detailFromError(response.error, "Unable to open checkout"));
             const checkoutUrl = response.data?.checkout_url;
             if (!checkoutUrl) {
                 throw new Error("Missing checkout URL");
@@ -240,7 +314,7 @@ export default function BillingPage() {
             window.location.href = checkoutUrl;
         } catch (error) {
             console.error("Failed to create credit purchase URL:", error);
-            toast.error(copy("Failed to open checkout"));
+            toast.error(error instanceof Error ? error.message : copy("Failed to open checkout"));
             setPurchasing(false);
         }
     };
@@ -251,60 +325,133 @@ export default function BillingPage() {
             <p className="text-sm text-muted-foreground">{copy("Manage your subscription from the Abera Cloud platform. AI usage is billed by your selected providers.")}</p>
         </div>;
     }
-    if ((loading && !credits && !fetchError) || configLoading || orgLoading) {
+    if ((loading && !credits && !fetchError) || auth.loading || configLoading || orgLoading || checkingDograh) {
+        if (isOssMode && !connectedAccount && (checkingDograh || keyNeedsConnection)) {
+            return <PageLayout title={copy("Billing")} width="narrow">
+                <Skeleton className="h-64 rounded-xl" />
+            </PageLayout>;
+        }
         return (
-            <div className="container mx-auto p-6 space-y-6">
-                <div className="space-y-2">
-                    <Skeleton className="h-9 w-40" />
-                    <Skeleton className="h-5 w-96 max-w-full" />
-                </div>
+            <PageLayout title={copy("Billing")} description={copy("Credits, balance, and usage for this workspace.")}>
                 <div className="grid gap-4 md:grid-cols-2">
                     <Skeleton className="h-36 rounded-lg" />
                     <Skeleton className="h-36 rounded-lg" />
                 </div>
                 <Skeleton className="h-80 rounded-lg" />
-            </div>
+            </PageLayout>
         );
     }
 
-    return (
-        <div className="container mx-auto p-6 space-y-6">
-            <div className="flex flex-col gap-4 md:flex-row md:items-start md:justify-between">
-                <div>
-                    <h1 className="text-3xl font-bold mb-2">{copy("Billing")}</h1>
-                    <p className="text-muted-foreground">{copy("Credits, balance, and account usage for your organization.")}</p>
-                </div>
-                <div className="flex items-center gap-2">
-                    <Button variant="outline" onClick={handleRefresh} disabled={loading}>
-                        <RefreshCw className={`h-4 w-4 mr-2 ${loading ? "animate-spin" : ""}`} />{copy("Refresh")}</Button>
-                    {canPurchaseCredits && (
-                        <Button onClick={handlePurchaseCredits} disabled={purchasing}>
-                            <CreditCard className="h-4 w-4 mr-2" />
-                            {purchasing ? copy("Opening...") : copy("Add Credits")}
-                        </Button>
-                    )}
-                </div>
-            </div>
+    // Refresh rechecks the provider and unmounts the form. Keep the code entry
+    // alive until the user finishes verification or changes their email.
+    const refreshDisabled = loading || refreshing || connectionPending;
+    const refreshIcon = <RefreshCw className={refreshing ? "animate-spin" : ""} />;
+    const refreshButton = <Button variant="outline" onClick={handleRefresh} disabled={refreshDisabled}>
+        {refreshIcon}
+        {copy("Refresh")}
+    </Button>;
 
-            {isOssMode && (
+    if (isOssMode && fetchError) {
+        return <PageLayout title={copy("Billing")} description={copy("Credits, balance, and usage for this workspace.")} actions={refreshButton}>
+            <p role="alert" className="rounded-lg border border-destructive/40 p-4 text-sm text-destructive">{fetchError}</p>
+        </PageLayout>;
+    }
+
+    const connectionSetup = keyNeedsConnection && can(Perm.CREDENTIALS_MANAGE)
+        ? <DograhAccountConnectFlow onPendingChange={setConnectionPending} onConnected={async () => {
+            toast.success(copy("Dograh account connected"));
+            // The previous response may be empty or belong to a different account.
+            setCredits(null);
+            setLoading(true);
+            await Promise.all([refreshConfig(), handleRefresh()]);
+        }} />
+        : null;
+    if (needsDograhConnection) {
+        const reconnect = dograh.status === "invalid";
+        return <PageLayout title={copy("Billing")} width="narrow">
+            <Card role="region" aria-labelledby="billing-connection-title">
+                <CardHeader className="flex-row items-start justify-between gap-3 space-y-0">
+                    <div className="space-y-2">
+                        <h2 id="billing-connection-title" className="text-xl font-semibold tracking-tight">
+                            {reconnect ? copy("Reconnect your Dograh account") : copy("Connect your Dograh account")}
+                        </h2>
+                        <CardDescription>
+                            {reconnect && copy("Your Dograh service key is no longer valid. ")}
+                            {connectionSetup
+                                ? copy("Verify your email to use Dograh models, track usage, and add credits for this workspace.")
+                                : copy("Ask a workspace admin to connect Dograh so you can view usage and credits here.")}
+                        </CardDescription>
+                    </div>
+                    <Button variant="ghost" size="icon" aria-label={copy("Refresh")} title={copy("Refresh connection status")}
+                        className="-mr-2 -mt-1 text-muted-foreground" onClick={handleRefresh} disabled={refreshDisabled}>
+                        {refreshIcon}
+                    </Button>
+                </CardHeader>
+                {connectionSetup && <CardContent>{connectionSetup}</CardContent>}
+                {!connectionPending && <CardFooter className="flex-wrap gap-x-4 gap-y-1 border-t py-4 text-sm">
+                    <p className="text-muted-foreground">{copy("If you use your own API keys, your providers bill you directly.")}</p>
+                    {connectionSetup && <Link href="/provider-connections" className="inline-flex items-center gap-1 font-medium underline-offset-4 hover:underline">
+                        {copy("Manage provider keys")} <ArrowRight aria-hidden="true" className="size-4" />
+                    </Link>}
+                </CardFooter>}
+            </Card>
+        </PageLayout>;
+    }
+
+    return (
+        <PageLayout title={copy("Billing")} description={copy("Credits, balance, and usage for this workspace.")}
+            actions={<>{refreshButton}
+                {showPlans && (
+                    <Button variant="outline" asChild>
+                        <Link href="/billing/plans">
+                            <Tag className="h-4 w-4 mr-2" />
+                            {copy("Plans & pricing")}
+                        </Link>
+                    </Button>
+                )}
+                {hasAppConfig && !isOssMode && (
+                    <Button variant="outline" asChild>
+                        <Link href="/billing/invoices">
+                            <FileText className="h-4 w-4 mr-2" />
+                            {copy("Invoices")}
+                        </Link>
+                    </Button>
+                )}
+                {canPurchaseCredits && (
+                    <Button onClick={handlePurchaseCredits} disabled={purchasing}>
+                        <CreditCard className="h-4 w-4 mr-2" />
+                        {purchasing ? copy("Opening...") : copy("Add Credits")}
+                    </Button>
+                )}</>}>
+            {isOssMode && dograh.status === "unknown" && (
+                <p role="status" className="rounded-lg border p-4 text-sm text-muted-foreground">{copy("We couldn't verify your Dograh connection. Refresh to check again before adding credits.")}</p>
+            )}
+            {isOssMode && billingConnected && (
                 <div className="flex gap-3 rounded-lg border border-amber-200 bg-amber-50 p-4 dark:border-amber-900/50 dark:bg-amber-950/30">
                     <Info className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-600 dark:text-amber-400" />
-                    <div className="text-sm text-amber-900 dark:text-amber-200">
-                        <p className="font-medium">{copy("Credit purchases are unavailable in OSS mode")}</p>
-                        <p className="mt-1">{copy("You can't purchase credits from this self-hosted app. Sign up and purchase credits at")}{" "}
-                            <a
-                                href="https://app.dograh.com"
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="inline-flex items-center gap-1 font-medium underline underline-offset-2"
-                            >{copy("app.dograh.com")}<ExternalLink className="h-3 w-3" />
-                            </a>{copy(". Then add the generated service key in")}{" "}
-                            <Link
-                                href="/model-configurations"
-                                className="font-medium underline underline-offset-2"
-                            >{copy("Model Configurations")}</Link>{copy(". Usage for that service key is visible in app.dograh.com.")}</p>
+                    <div className="min-w-0 text-sm text-amber-900 dark:text-amber-200">
+                        <p className="font-medium">{connectedAccount
+                            ? `${copy("Balance of your connected Dograh account")}${connectedAccountName ? ` (${connectedAccountName})` : ""}`
+                            : copy("Credits for Dograh-managed models")}</p>
+                        {connectedAccount && (
+                            <p className="mt-1">{copy("Calls are charged to the Dograh key in their model configuration. Usage on a key from a different account does not appear in this balance.")}</p>
+                        )}
+                        <p className="mt-1">{copy("Add Credits opens Dograh checkout for the account connected to this workspace. After payment, return here and refresh your balance. Connect models in ")}<Link href="/model-configurations" className="font-medium underline underline-offset-2">{copy("Model Configurations")}</Link>{copy(" if you have not already.")}</p>
+                        {connectionSetup && <details className="mt-3">
+                            <summary className="cursor-pointer font-medium">
+                                {dograh.status === "invalid" ? copy("Reconnect Dograh models") : copy("Set up Dograh models")}
+                            </summary>
+                            <p className="my-3">{copy("Billing is connected. Verify your email to use Dograh models in this workspace.")}</p>
+                            {connectionSetup}
+                        </details>}
                     </div>
                 </div>
+            )}
+            {!isOssMode && inSeveralWorkspaces && (
+                <WorkspaceCreditsNote
+                    workspaceName={workspaceName}
+                    empty={credits !== null && !fetchError && remainingCredits <= 0}
+                />
             )}
 
             <div className="grid gap-4 md:grid-cols-2">
@@ -317,7 +464,9 @@ export default function BillingPage() {
                         </CardTitle>
                     </CardHeader>
                     <CardContent>
-                        <p className="text-sm text-muted-foreground">{copy("1 credit = 1 cent")}</p>
+                        <p className="text-sm text-muted-foreground">
+                            {!isOssMode && workspaceName ? <>{copy("For")} {workspaceName} · {copy("1 credit = USD $0.01")}</> : copy("1 credit = USD $0.01")}
+                        </p>
                     </CardContent>
                 </Card>
 
@@ -328,7 +477,8 @@ export default function BillingPage() {
                     </CardHeader>
                     <CardContent>
                         <p className="text-sm text-muted-foreground">
-                            {isOssMode ? copy("Current allocation usage") : copy("Total ledger debits")}
+                            {!isOssMode ? copy("Total ledger debits") : connectedAccount
+                                ? copy("Usage on your connected Dograh account") : copy("Usage for your configured Dograh Service Key")}
                         </p>
                     </CardContent>
                 </Card>
@@ -338,6 +488,11 @@ export default function BillingPage() {
                 <Card>
                     <CardHeader>
                         <CardTitle>{copy("Credit Ledger")}</CardTitle>
+                        {!loading && !fetchError && credits?.filtered_debits_credits != null && (
+                            <p className="text-sm text-muted-foreground">
+                                {copy("{value0} credits used across matching entries", {value0: formatCredits(credits.filtered_debits_credits, locale)})}
+                            </p>
+                        )}
                         <CardDescription>{copy("Filter credits and usage by date, or view all activity.")}</CardDescription>
                     </CardHeader>
                     <CardContent>
@@ -457,6 +612,6 @@ export default function BillingPage() {
                     </CardContent>
                 </Card>
             )}
-        </div>
+        </PageLayout>
     );
 }

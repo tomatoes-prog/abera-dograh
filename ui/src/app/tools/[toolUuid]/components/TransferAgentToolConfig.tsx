@@ -1,5 +1,6 @@
 "use client";
 
+import type { TransferAgentConfig } from "@/client/types.gen";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -10,15 +11,35 @@ import {
     SelectTrigger,
     SelectValue,
 } from "@/components/ui/select";
-import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { useCopy } from "@/i18n/LocaleProvider";
 
+
+export type TransferGreetingMode = NonNullable<TransferAgentConfig["greeting_mode"]>;
 
 export interface TransferAgentWorkflowOption {
     id: number;
     name: string;
 }
+
+/** How the destination agent opens, in the order the select offers them. */
+const GREETING_MODES: { value: TransferGreetingMode; label: string; hint: string }[] = [
+    {
+        value: "start_greeting",
+        label: "Play its greeting, then wait",
+        hint: "The destination plays its Start Call greeting and waits for the caller to speak.",
+    },
+    {
+        value: "continue",
+        label: "Continue the conversation",
+        hint: "No greeting. The destination opens with a reply based on the handover note.",
+    },
+    {
+        value: "introduce_and_continue",
+        label: "Introduce itself, then continue",
+        hint: "The destination says the introduction below in its own voice, then replies based on the handover note.",
+    },
+];
 
 export interface TransferAgentToolConfigProps {
     name: string;
@@ -33,9 +54,12 @@ export interface TransferAgentToolConfigProps {
     workflowsLoading?: boolean;
     message: string;
     onMessageChange: (message: string) => void;
-    /** Whether the destination agent opens with its Start Call greeting. */
-    playGreeting: boolean;
-    onPlayGreetingChange: (playGreeting: boolean) => void;
+    /** How the destination agent opens once it has the call. */
+    greetingMode: TransferGreetingMode;
+    onGreetingModeChange: (greetingMode: TransferGreetingMode) => void;
+    /** What the destination says as it takes over; used by "introduce_and_continue". */
+    introduction: string;
+    onIntroductionChange: (introduction: string) => void;
 }
 
 export function TransferAgentToolConfig({
@@ -49,10 +73,13 @@ export function TransferAgentToolConfig({
     workflowsLoading = false,
     message,
     onMessageChange,
-    playGreeting,
-    onPlayGreetingChange,
+    greetingMode,
+    onGreetingModeChange,
+    introduction,
+    onIntroductionChange,
 }: TransferAgentToolConfigProps) {
     const copy = useCopy();
+    const selectedMode = GREETING_MODES.find((mode) => mode.value === greetingMode);
     return (
         <Card>
             <CardHeader>
@@ -115,17 +142,48 @@ export function TransferAgentToolConfig({
                     />
                 </div>
 
-                <div className="flex items-center justify-between gap-4">
-                    <div className="grid gap-1">
-                        <Label htmlFor="transfer-agent-play-greeting">{copy("Play the destination agent's greeting")}</Label>
-                        <p className="text-xs text-muted-foreground">{copy("Turn off to have the next agent continue the conversation instead of introducing itself. It then opens with a reply based on the handover note.")}</p>
-                    </div>
-                    <Switch
-                        id="transfer-agent-play-greeting"
-                        checked={playGreeting}
-                        onCheckedChange={onPlayGreetingChange}
-                    />
+                <div className="grid gap-2">
+                    <Label htmlFor="transfer-agent-greeting-mode">
+                        {copy("When the destination agent picks up")}
+                    </Label>
+                    <Select
+                        value={greetingMode}
+                        onValueChange={(value) =>
+                            onGreetingModeChange(value as TransferGreetingMode)
+                        }
+                    >
+                        <SelectTrigger id="transfer-agent-greeting-mode">
+                            <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                            {GREETING_MODES.map((mode) => (
+                                <SelectItem key={mode.value} value={mode.value}>
+                                    {copy(mode.label)}
+                                </SelectItem>
+                            ))}
+                        </SelectContent>
+                    </Select>
+                    {selectedMode && (
+                        <p className="text-xs text-muted-foreground">{copy(selectedMode.hint)}</p>
+                    )}
                 </div>
+
+                {greetingMode === "introduce_and_continue" && (
+                    <div className="grid gap-2">
+                        <Label htmlFor="transfer-agent-introduction">{copy("Introduction")}</Label>
+                        <Label className="text-xs text-muted-foreground">
+                            {copy("Spoken in the destination agent's own voice before its first reply. Write it in the language that agent speaks. Supports template variables.")}
+                        </Label>
+                        <Textarea
+                            id="transfer-agent-introduction"
+                            maxLength={500}
+                            value={introduction}
+                            onChange={(e) => onIntroductionChange(e.target.value)}
+                            placeholder={copy("Hi, this is Billing. I have your details from my colleague, so let's carry on.")}
+                            rows={2}
+                        />
+                    </div>
+                )}
             </CardContent>
         </Card>
     );

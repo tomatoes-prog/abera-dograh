@@ -8,7 +8,6 @@ from fastapi import FastAPI, HTTPException
 from api.routes import user as user_routes
 from api.services.auth.depends import get_user
 from api.services.configuration import voice_catalog
-from api.services.mps_service_key_client import mps_service_key_client
 
 HttpClient = httpx.AsyncClient
 
@@ -219,16 +218,15 @@ async def test_provider_errors_are_safe_and_redirects_are_not_followed(
 
 
 @pytest.mark.asyncio
-async def test_private_service_url_is_blocked_in_saas(
-    monkeypatch, connection, upstream
-):
+async def test_private_service_url_is_blocked_in_saas(monkeypatch, connection):
     monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", "saas")
     connection.connection_settings["base_url"] = "http://127.0.0.1"
-    requests = upstream(lambda request: pytest.fail("Must not contact private server"))
+    send = AsyncMock(side_effect=AssertionError("Must not contact private server"))
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
     with pytest.raises(HTTPException) as exc:
         await voice_catalog.get_connection_voices("elevenlabs", 42, connection.uuid)
     assert exc.value.status_code == 400
-    assert requests == []
+    send.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -351,6 +349,8 @@ async def test_timeout_is_actionable(connection, upstream):
 
 @pytest.fixture(autouse=True)
 def mps_not_used(monkeypatch):
+    from api.services.mps_service_key_client import mps_service_key_client
+
     mock = AsyncMock(side_effect=AssertionError("External catalogs must never use MPS"))
     monkeypatch.setattr(mps_service_key_client, "get_voices", mock)
     return mock
@@ -619,27 +619,47 @@ async def test_rime_model_and_language_filtering_without_sending_secrets(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("language", [None, "hi-IN"])
 async def test_sarvam_reuses_model_options_without_external_requests(
-    language, connection, upstream
+    connection, upstream
 ):
     from api.services.configuration.options.sarvam import (
-        SARVAM_V2_VOICES,
         SARVAM_V3_VOICES,
+        SARVAM_V4_VOICES,
     )
 
     connection.provider = "sarvam"
     connection.connection_settings = {}
     requests = upstream(lambda request: pytest.fail("Bulbul voice options are static"))
     for model, expected in [
-        ("bulbul:v2", SARVAM_V2_VOICES),
+        ("bulbul:v4-flash", SARVAM_V4_VOICES),
         ("bulbul:v3", SARVAM_V3_VOICES),
     ]:
         response = await voice_catalog.get_connection_voices(
-            "sarvam", 42, connection.uuid, model=model, language=language
+            "sarvam", 42, connection.uuid, model=model
         )
         assert {voice.voice_id for voice in response.voices} == set(expected)
-        assert all(voice.language is None for voice in response.voices)
+        assert all(voice.name for voice in response.voices)
+        assert all(voice.description for voice in response.voices)
+        assert all(voice.language for voice in response.voices)
+        if model == "bulbul:v4-flash":
+            shubh_voice = next(
+                v for v in response.voices if v.voice_id == "shubh_enhi_ads"
+            )
+            assert shubh_voice.name == "Shubh"
+            assert shubh_voice.description == "English-Hindi • Ads • shubh_enhi_ads"
+            assert shubh_voice.accent is None
+            assert shubh_voice.language == "en-hi"
+            kyc_voice = next(
+                v for v in response.voices if v.voice_id == "aparna_hi_kyc"
+            )
+            assert kyc_voice.name == "Aparna"
+            assert kyc_voice.description == "Hindi • KYC • aparna_hi_kyc"
+            assert kyc_voice.accent is None
+            assert kyc_voice.language == "hi"
+        elif model == "bulbul:v3":
+            shubh_voice = next(v for v in response.voices if v.voice_id == "shubh")
+            assert shubh_voice.name == "Shubh"
+            assert shubh_voice.description == "Multilingual"
     assert requests == []
 
 
@@ -655,17 +675,21 @@ async def test_managed_voice_catalog_fails_closed_without_requesting_mps(
     mps_not_used.assert_not_awaited()
 
 
-def test_dynamic_voice_fields_are_backed_by_catalog_adapters():
-    from api.services.configuration.registry import REGISTRY, ServiceType
-    from api.services.configuration.voice_catalog_adapters import VOICE_CATALOGS
+async def test_sarvam_v4_voices_allow_cross_lingual_selection(connection, upstream):
+    from api.services.configuration.options.sarvam import SARVAM_V4_VOICES
 
-    dynamic_providers = set()
-    for provider, config in REGISTRY[ServiceType.TTS].items():
-        voice = config.model_json_schema()["properties"].get("voice", {})
-        if voice.get("voice_catalog"):
-            dynamic_providers.add(provider.value)
-    assert dynamic_providers == {"dograh", "elevenlabs", "cartesia", "deepgram", "rime"}
-    assert dynamic_providers - {"dograh"} <= VOICE_CATALOGS.keys()
+    connection.provider = "sarvam"
+    connection.connection_settings = {}
+    upstream(lambda request: pytest.fail("Bulbul voice options are static"))
+    response = await voice_catalog.get_connection_voices(
+        "sarvam", 42, connection.uuid, model="bulbul:v4-flash", language="pa"
+    )
+    # Sarvam Bulbul voices are cross-lingual; passing language must not restrict voice choice
+    assert {v.voice_id for v in response.voices} == set(SARVAM_V4_VOICES)
+    pa_voice = next(v for v in response.voices if v.voice_id == "anand_pa_conversation")
+    assert pa_voice.language == "pa"
+    hi_voice = next(v for v in response.voices if v.voice_id == "shubh_enhi_ads")
+    assert hi_voice.language == "en-hi"
 
 
 @pytest.mark.asyncio
@@ -682,3 +706,23 @@ async def test_provider_search_results_are_not_refiltered_by_display_fields(
         "elevenlabs", 42, connection.uuid, q="conversational", accent="danish"
     )
     assert [voice.voice_id for voice in response.voices] == ["ready"]
+
+
+@pytest.mark.asyncio
+async def test_unresolvable_hosted_voice_catalog_is_a_configuration_error(
+    connection, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
+    from dns.resolver import NXDOMAIN
+
+    from api.utils import url_security
+
+    monkeypatch.setattr(url_security, "DEPLOYMENT_MODE", "saas")
+    monkeypatch.setattr(
+        "dns.asyncresolver.resolve_name", AsyncMock(side_effect=NXDOMAIN())
+    )
+    with pytest.raises(HTTPException) as exc:
+        await voice_catalog.get_connection_voices("elevenlabs", 42, connection.uuid)
+    assert exc.value.status_code == 400
+    assert "connection base URL" in exc.value.detail

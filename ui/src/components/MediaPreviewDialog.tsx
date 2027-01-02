@@ -1,7 +1,8 @@
 'use client';
 
 import { Copy, Headphones, Loader2 } from 'lucide-react';
-import { useCallback, useState } from 'react';
+import posthog from 'posthog-js';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { Button } from '@/components/ui/button';
@@ -19,8 +20,12 @@ import { captureAnalyticsEvent } from '@/lib/analytics';
 import { copyTextToClipboard } from '@/lib/clipboard';
 import { downloadFile, getSignedUrl } from '@/lib/files';
 
+type MediaKind = 'recording' | 'transcript';
+type MediaSigner = (runId: number, kind: MediaKind, inline: boolean, signal?: AbortSignal) => Promise<string | null>;
 
-export function MediaPreviewDialog() {
+const PREVIEW_TIMEOUT_MS = 15_000;
+
+export function MediaPreviewDialog(signMedia?: MediaSigner) {
     const copy = useCopy();
     const [isOpen, setIsOpen] = useState(false);
     const [audioSignedUrl, setAudioSignedUrl] = useState<string | null>(null);
@@ -29,10 +34,26 @@ export function MediaPreviewDialog() {
     const [recordingKey, setRecordingKey] = useState<string | null>(null);
     const [transcriptKey, setTranscriptKey] = useState<string | null>(null);
     const [mediaLoading, setMediaLoading] = useState(false);
+    const pendingPreview = useRef<AbortController | null>(null);
+
+    const cancelPreview = useCallback(() => {
+        pendingPreview.current?.abort();
+        pendingPreview.current = null;
+    }, []);
+    useEffect(() => cancelPreview, [cancelPreview]);
 
     const openPreview = useCallback(
         async (recordingUrl: string | null, transcriptUrl: string | null, runId: number) => {
             if (!recordingUrl && !transcriptUrl) return;
+            cancelPreview();
+            const controller = new AbortController();
+            pendingPreview.current = controller;
+            const { signal } = controller;
+            const timer = setTimeout(() => controller.abort(), PREVIEW_TIMEOUT_MS);
+            // Enforce the same deadline even if a custom signer ignores cancellation.
+            const aborted = new Promise<never>((_, reject) => {
+                signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+            });
             setMediaLoading(true);
             setAudioSignedUrl(null);
             setTranscriptContent(null);
@@ -41,38 +62,60 @@ export function MediaPreviewDialog() {
             setSelectedRunId(runId);
             setIsOpen(true);
 
-            const [audioResult, transcriptResult] = await Promise.all([
-                recordingUrl ? getSignedUrl(recordingUrl) : null,
-                transcriptUrl ? getSignedUrl(transcriptUrl, true) : null,
-            ]);
-
-            if (audioResult) {
-                setAudioSignedUrl(audioResult);
+            async function loadMedia(kind: MediaKind, key: string | null) {
+                if (!key) return null;
+                const inline = kind === 'transcript';
+                const url = await (signMedia
+                    ? signMedia(runId, kind, inline, signal)
+                    : getSignedUrl(key, inline, signal));
+                if (!url || signal.aborted) throw new Error('Media unavailable');
+                if (kind === 'recording') return url;
+                const response = await fetch(url, { signal });
+                if (!response.ok) throw new Error('Transcript unavailable');
+                return response.text();
             }
 
-            if (transcriptResult) {
-                try {
-                    const response = await fetch(transcriptResult);
-                    if (!response.ok) {
-                        throw new Error(`Failed to fetch transcript: ${response.status}`);
-                    }
-                    const text = await response.text();
-                    setTranscriptContent(text);
-                    captureAnalyticsEvent(PostHogEvent.TRANSCRIPT_VIEWED, {
-                        run_id: runId,
+            try {
+                const [audio, transcript] = await Promise.allSettled([
+                    Promise.race([loadMedia('recording', recordingUrl), aborted]),
+                    Promise.race([loadMedia('transcript', transcriptUrl), aborted]),
+                ]);
+                if (pendingPreview.current !== controller) return;
+                if (signal.aborted) {
+                    toast.error(copy('Media preview timed out. Please try again.'));
+                } else if (audio.status === 'rejected' || transcript.status === 'rejected') {
+                    toast.error(copy('Could not load all requested media.'));
+                }
+                if (audio.status === 'fulfilled') setAudioSignedUrl(audio.value);
+                if (transcript.status === 'fulfilled' && transcript.value) {
+                    setTranscriptContent(transcript.value);
+                    posthog.capture(PostHogEvent.TRANSCRIPT_VIEWED, {
                         source: 'media_preview_dialog',
-                        transcript_length: text.length,
+                        transcript_length: transcript.value.length,
                     });
-                } catch (error) {
-                    console.error('Error fetching transcript:', error);
-                    toast.error(copy("Failed to load transcript"));
+                }
+            } finally {
+                clearTimeout(timer);
+                if (pendingPreview.current === controller) {
+                    pendingPreview.current = null;
+                    setMediaLoading(false);
                 }
             }
-
-            setMediaLoading(false);
         },
-        [copy],
+        [cancelPreview, signMedia, copy],
     );
+
+    const download = async (kind: MediaKind, key: string) => {
+        if (!signMedia) return downloadFile(key);
+        if (selectedRunId === null) return;
+        try {
+            const url = await signMedia(selectedRunId, kind, false);
+            if (!url) throw new Error('Media unavailable');
+            window.open(url, '_blank', 'noopener,noreferrer');
+        } catch {
+            toast.error(copy('Could not download this file.'));
+        }
+    };
 
     const copyTranscript = async () => {
         if (mediaLoading || !transcriptContent) return;
@@ -88,7 +131,10 @@ export function MediaPreviewDialog() {
     return {
         openPreview,
         dialog: (
-            <Dialog open={isOpen} onOpenChange={setIsOpen}>
+            <Dialog open={isOpen} onOpenChange={open => {
+                if (!open) cancelPreview();
+                setIsOpen(open);
+            }}>
                 <DialogContent className="sm:max-w-2xl">
                     <DialogHeader>
                         <DialogTitle>{copy("Run Preview")}{selectedRunId && copy(" - Run #{value0}", {value0: selectedRunId})}
@@ -139,10 +185,14 @@ export function MediaPreviewDialog() {
                         </DialogClose>
                         <div className="flex gap-2">
                             {recordingKey && (
-                                <Button variant="outline" onClick={() => downloadFile(recordingKey)}>{copy("Download Recording")}</Button>
+                                <Button variant="outline" onClick={() => download('recording', recordingKey)}>
+                                    {copy("Download Recording")}
+                                </Button>
                             )}
                             {transcriptKey && (
-                                <Button variant="outline" onClick={() => downloadFile(transcriptKey)}>{copy("Download Transcript")}</Button>
+                                <Button variant="outline" onClick={() => download('transcript', transcriptKey)}>
+                                    {copy("Download Transcript")}
+                                </Button>
                             )}
                         </div>
                     </DialogFooter>

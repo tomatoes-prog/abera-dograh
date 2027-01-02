@@ -12,20 +12,19 @@ import type { LangfuseCredentialsResponse } from "@/client/types.gen";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Switch } from "@/components/ui/switch";
 import { useCopy } from "@/i18n/LocaleProvider";
+import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
 
 
 export function TelemetrySection() {
-    const copy = useCopy();
+  const copy = useCopy();
   const { user, loading: authLoading } = useAuth();
   const [credentials, setCredentials] = useState<LangfuseCredentialsResponse>({
     host: "",
     public_key: "",
     secret_key: "",
     project_id: "",
-    traces_public: false,
     configured: false,
   });
   const [loading, setLoading] = useState(true);
@@ -42,12 +41,16 @@ export function TelemetrySection() {
 
   async function fetchCredentials() {
     try {
-      const { data } = await getLangfuseCredentialsApiV1OrganizationsLangfuseCredentialsGet();
+      const { data, error } = await getLangfuseCredentialsApiV1OrganizationsLangfuseCredentialsGet();
+      if (error) {
+        toast.error(detailFromError(error, copy("Failed to load telemetry credentials")));
+        return;
+      }
       if (data) {
         setCredentials(data);
       }
     } catch {
-      // No credentials configured yet — that's fine
+      toast.error(copy("Failed to load telemetry credentials"));
     } finally {
       setLoading(false);
     }
@@ -63,11 +66,11 @@ export function TelemetrySection() {
           public_key: credentials.public_key ?? "",
           secret_key: credentials.secret_key ?? "",
           project_id: credentials.project_id ?? "",
-          traces_public: credentials.traces_public ?? false,
         },
       });
       if (error) {
-        throw new Error("Failed to save");
+        toast.error(detailFromError(error, copy("Failed to save telemetry credentials")));
+        return;
       }
       toast.success(copy("Telemetry credentials saved"));
       await fetchCredentials();
@@ -81,13 +84,16 @@ export function TelemetrySection() {
   async function handleDelete() {
     setSaving(true);
     try {
-      await deleteLangfuseCredentialsApiV1OrganizationsLangfuseCredentialsDelete();
+      const { error } = await deleteLangfuseCredentialsApiV1OrganizationsLangfuseCredentialsDelete();
+      if (error) {
+        toast.error(detailFromError(error, copy("Failed to remove telemetry credentials")));
+        return;
+      }
       setCredentials({
         host: "",
         public_key: "",
         secret_key: "",
         project_id: "",
-        traces_public: false,
         configured: false,
       });
       toast.success(copy("Telemetry credentials removed"));
@@ -104,7 +110,7 @@ export function TelemetrySection() {
 
   return (
     <form onSubmit={handleSave} className="space-y-4">
-      <p className="text-sm text-muted-foreground">{copy("Connect your Langfuse project to receive call tracing data.")}</p>
+      <p className="text-sm text-muted-foreground">{copy("Connect your organization's Langfuse project to view traces for new runs. Opening a trace requires access to that project.")}</p>
       <div className="space-y-2">
         <Label htmlFor="langfuse-host">{copy("Host")}</Label>
         <Input
@@ -146,19 +152,6 @@ export function TelemetrySection() {
           required
         />
         <p className="text-xs text-muted-foreground">{copy("Found in your Langfuse URL: /project/<project-id>/traces. Required to build links to your traces.")}</p>
-      </div>
-      <div className="space-y-2 pt-2 border-t">
-        <div className="flex items-center space-x-2">
-          <Switch
-            id="langfuse-traces-public"
-            checked={credentials.traces_public ?? false}
-            onCheckedChange={(checked) =>
-              setCredentials({ ...credentials, traces_public: checked })
-            }
-          />
-          <Label htmlFor="langfuse-traces-public">{copy("Make traces publicly viewable")}</Label>
-        </div>
-        <p className="text-xs text-muted-foreground">{copy("Off by default. When on, anyone holding a trace URL can open it without logging in to Langfuse — including the full call transcript, prompts and tool payloads. Turn it on only if you intend to share trace links outside your Langfuse project.")}</p>
       </div>
       <div className="flex gap-2">
         <Button type="submit" disabled={saving}>

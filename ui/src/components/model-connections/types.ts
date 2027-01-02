@@ -13,6 +13,8 @@ export interface FieldSchema {
     type?: string;
     title?: string;
     default?: unknown;
+    /** Ordered [voice prefix, model] pairs for older voice-only selections. */
+    default_by_voice_prefix?: [string, string][];
     description?: string;
     docs_url?: string;
     docs_label?: string;
@@ -36,7 +38,13 @@ export interface FieldSchema {
     hidden_for_models?: string[];
     supported?: boolean;
     model_constraints?: (FieldSchema & { pattern: string })[];
-    custom_endpoint?: { field: string; default_hostname: string; maximum: number; description: string };
+    custom_endpoint?: {
+        field: string;
+        default_hostname: string;
+        maximum: number;
+        description: string;
+        model_constraints?: FieldSchema["model_constraints"];
+    };
     $ref?: string;
     properties?: Record<string, FieldSchema>;
     required?: string[];
@@ -76,6 +84,7 @@ export type ConfigurationSpec = Omit<ApiConfigurationSpec, ServiceRole | "llm_fa
 
 
 export type ConfigurationEditorMode = "dograh" | "cascade" | "realtime";
+export type ModeDrafts = Partial<Record<ConfigurationEditorMode, ConfigurationSpec>>;
 export const MODE_LABELS: Record<ConfigurationEditorMode, string> = {
     dograh: "Dograh", cascade: "BYOK", realtime: "Realtime",
 };

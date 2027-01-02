@@ -17,7 +17,6 @@ TURN Authentication:
 import asyncio
 import ipaddress
 import os
-from datetime import UTC, datetime
 from enum import Enum
 from typing import Dict, List, Optional, Set
 
@@ -29,10 +28,16 @@ from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
 from pipecat.utils.run_context import set_current_org_id, set_current_run_id
 from starlette.websockets import WebSocketState
 
-from api.constants import ENABLE_COTURN, ENVIRONMENT, FORCE_TURN_RELAY, SERVER_IP, TURN_INTERNAL_HOST
+from api.constants import (
+    ENABLE_COTURN,
+    ENVIRONMENT,
+    FORCE_TURN_RELAY,
+    SERVER_IP,
+    TURN_INTERNAL_HOST,
+)
 from api.db import db_client
 from api.db.models import UserModel
-from api.enums import Environment, WorkflowRunMode
+from api.enums import EmbedTokenKind, Environment, WorkflowRunMode
 from api.errors.failure import (
     ErrorSource,
     classify_exception,
@@ -45,7 +50,8 @@ from api.routes.turn_credentials import (
     TURN_SECRET,
     generate_turn_credentials,
 )
-from api.services.auth.depends import get_user_ws
+from api.services.authz.context import require_ws
+from api.services.authz.permissions import Perm
 from api.services.call_concurrency import (
     CallConcurrencyLimitError,
     WorkflowRunSlotAlreadyBoundError,
@@ -57,7 +63,11 @@ from api.services.pipecat.ws_sender_registry import (
     unregister_ws_sender,
 )
 from api.services.quota_service import authorize_workflow_run_start
-from api.services.workflow.embed_session_service import validate_embed_origin
+from api.services.workflow.embed_session_service import (
+    EmbedSessionValidationError,
+    get_request_origin,
+    resolve_embed_session,
+)
 
 router = APIRouter(prefix="/ws")
 
@@ -305,7 +315,7 @@ def get_ice_servers(user_id: Optional[str] = None) -> List[RTCIceServer]:
             )
         )
         logger.warning(
-            f"TURN server configured with static credentials (consider using TURN_SECRET for time-limited auth)"
+            "TURN server configured with static credentials (consider using TURN_SECRET for time-limited auth)"
         )
 
     return servers
@@ -436,10 +446,26 @@ class SignalingManager:
         connection_id = f"{workflow_id}:{workflow_run_id}:{user.id}"
         connection_key = f"{connection_id}:{id(websocket)}"
         self._connections[connection_key] = websocket
+        lost_share_signaling = False
 
         try:
             while True:
                 message = await websocket.receive_json()
+                # A visitor can keep the socket open before sending an offer.
+                # Recheck revocation at call start, without interrupting live audio.
+                if (
+                    message.get("type") == "offer"
+                    and call_concurrency_source == "share_link"
+                    and not self._connection_peer_ids.get(connection_key)
+                ):
+                    try:
+                        await resolve_embed_session(
+                            websocket.path_params["session_token"],
+                            get_request_origin(websocket),
+                        )
+                    except (EmbedSessionValidationError, HTTPException):
+                        await websocket.close(code=1008, reason="Share unavailable")
+                        return
                 await self._handle_message(
                     websocket,
                     message,
@@ -452,7 +478,10 @@ class SignalingManager:
                     call_concurrency_source,
                     allow_client_context_vars,
                 )
-        except WebSocketDisconnect:
+        except WebSocketDisconnect as exc:
+            lost_share_signaling = (
+                call_concurrency_source == "share_link" and exc.code == 1006
+            )
             logger.info(f"WebSocket disconnected for {connection_id}")
         except Exception as e:
             if websocket.application_state == WebSocketState.DISCONNECTED:
@@ -475,6 +504,11 @@ class SignalingManager:
             for pc_id in peer_ids:
                 self._peer_connection_owners.pop(pc_id, None)
                 pc = self._peer_connections.pop(pc_id, None)
+                # After negotiation, share audio uses WebRTC alone. On an
+                # abnormal socket loss let the existing transport handle peer
+                # hangup and ICE failure, without creating another billed run.
+                if lost_share_signaling and pc and pc.is_connected():
+                    continue
                 if pc:
                     try:
                         await pc.disconnect()
@@ -570,7 +604,9 @@ class SignalingManager:
             await ws.send_json(
                 {
                     "type": "error",
-                    "payload": {
+                    "payload": {"message": "Agent unavailable"}
+                    if call_concurrency_source == "share_link"
+                    else {
                         "error_type": quota_result.error_code,
                         "message": quota_result.error_message,
                     },
@@ -694,7 +730,9 @@ class SignalingManager:
                     if ws.application_state == WebSocketState.CONNECTED:
                         await ws.send_json(message)
 
-                register_ws_sender(workflow_run_id, ws_sender)
+                # Public share visitors need audio, never editor diagnostics or tool payloads.
+                if call_concurrency_source != "share_link":
+                    register_ws_sender(workflow_run_id, ws_sender)
 
                 # Setup closed handler
                 @pc.event_handler("closed")
@@ -702,6 +740,13 @@ class SignalingManager:
                     webrtc_connection: SmallWebRTCConnection,
                 ):
                     logger.info(f"PeerConnection closed: {webrtc_connection.pc_id}")
+                    # A detached share may close after another socket has
+                    # reused its client-supplied peer ID.
+                    if (
+                        self._peer_connections.get(webrtc_connection.pc_id)
+                        is not webrtc_connection
+                    ):
+                        return
                     owner_connection_id = self._forget_peer_connection(
                         webrtc_connection.pc_id
                     )
@@ -869,7 +914,7 @@ async def signaling_websocket(
     websocket: WebSocket,
     workflow_id: int,
     workflow_run_id: int,
-    user: UserModel = Depends(get_user_ws),
+    user: UserModel = Depends(require_ws(Perm.CALLS_CREATE)),
 ):
     """WebSocket endpoint for WebRTC signaling with ICE trickling."""
     if not user.selected_organization_id:
@@ -915,21 +960,11 @@ async def public_signaling_websocket(
     3. Handles WebRTC signaling without requiring authentication
     """
 
-    # Validate session token
-    embed_session = await db_client.get_embed_session_by_token(session_token)
-    if not embed_session:
-        await websocket.close(code=1008, reason="Invalid session token")
-        return
-
-    # Check if session is expired
-    if embed_session.expires_at and embed_session.expires_at < datetime.now(UTC):
-        await websocket.close(code=1008, reason="Session expired")
-        return
-
-    # Get the embed token for user information
-    embed_token = await db_client.get_embed_token_by_id(embed_session.embed_token_id)
-    if not embed_token:
-        await websocket.close(code=1008, reason="Invalid embed token")
+    origin = get_request_origin(websocket)
+    try:
+        embed_session, embed_token = await resolve_embed_session(session_token, origin)
+    except (EmbedSessionValidationError, HTTPException):
+        await websocket.close(code=1008, reason="Embed session unavailable")
         return
 
     workflow_run = await db_client.get_workflow_run(
@@ -948,18 +983,6 @@ async def public_signaling_websocket(
         await websocket.close(code=1008, reason="Not a voice session")
         return
 
-    # Enforce the embed token's allowed-domain policy on the public signaling
-    # path, mirroring the HTTP embed endpoints (issue #330). Without this a
-    # leaked or replayed session token could attach from an arbitrary origin.
-    origin = websocket.headers.get("origin") or websocket.headers.get("referer", "")
-    if not validate_embed_origin(origin, embed_token.allowed_domains or []):
-        logger.warning(
-            f"Domain validation failed for public signaling: {origin} "
-            f"not in {embed_token.allowed_domains}"
-        )
-        await websocket.close(code=1008, reason="Domain not allowed")
-        return
-
     # Create a minimal user object for compatibility with signaling manager
     # Use the embed token creator as the user
     user = await db_client.get_user_by_id(embed_token.created_by)
@@ -975,7 +998,9 @@ async def public_signaling_websocket(
         user,
         embed_token.organization_id,
         enforce_call_concurrency=True,
-        call_concurrency_source="public_embed",
+        call_concurrency_source="share_link"
+        if getattr(embed_token, "kind", None) == EmbedTokenKind.SHARE.value
+        else "public_embed",
         # Embed context was already sanitized and persisted during /init.
         # Never let the signaling payload overwrite server-owned run context.
         allow_client_context_vars=False,

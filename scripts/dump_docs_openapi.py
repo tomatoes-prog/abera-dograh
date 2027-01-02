@@ -23,14 +23,29 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = REPO_ROOT / "docs" / "api-reference" / "openapi.json"
 
 
-def main() -> None:
-    spec = get_openapi(
+def community_spec() -> dict:
+    """The OpenAPI spec of the Community API.
+
+    Exclude Enterprise and Cloud routes even when staged locally. Their
+    clients are generated in the corresponding private repositories.
+    """
+    routes = [
+        route
+        for route in app.routes
+        if not getattr(route, "endpoint", None)
+        or not route.endpoint.__module__.startswith(("api.ee.", "dograh_cloud."))
+    ]
+    return get_openapi(
         title=app.title,
         version=app.version,
         description=app.description,
-        routes=app.routes,
+        routes=routes,
         servers=app.servers,
     )
+
+
+def main() -> None:
+    spec = community_spec()
     OUTPUT.write_text(json.dumps(spec, separators=(",", ":")))
     print(f"Wrote {len(spec['paths'])} paths to {OUTPUT.relative_to(REPO_ROOT)}")
 

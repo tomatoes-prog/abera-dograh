@@ -6,18 +6,18 @@ embedding requests use the organization's explicitly configured provider.
 
 import os
 import tempfile
+from contextlib import aclosing
 
-from loguru import logger
 from arq import Retry
+from loguru import logger
 
 from api.db import db_client
 from api.db.models import KnowledgeBaseChunkModel
 from api.services.gen_ai import build_embedding_service
-from api.services.knowledge_base.processing import (
-    MAX_FILE_SIZE_BYTES,
-    process_document_in_queue,
-)
+from api.services.knowledge_base.processing import process_document_in_queue
+from api.services.knowledge_base_limits import MAX_FILE_SIZE_BYTES
 from api.services.storage import storage_fs
+from api.utils.document_keys import document_upload_id
 
 EMBEDDING_BATCH_SIZE = 64
 
@@ -58,37 +58,61 @@ async def process_knowledge_base_document(
         max_tokens: Maximum number of tokens per chunk (default: 128)
         retrieval_mode: "chunked" for vector search or "full_document" for full text
     """
-    logger.info(
-        f"Processing knowledge base document: document_id={document_id}, "
-        f"s3_key={s3_key}, org={organization_id}, mode={retrieval_mode}"
+    # Keep the old job signature for queued jobs. Never use a queue argument
+    # to choose an object or to mark a document failed before ownership is known.
+    document = await db_client.get_document_by_id(
+        document_id, organization_id=organization_id
     )
+    if not document or document.organization_id != organization_id:
+        logger.warning(f"Ignoring unowned or inactive document job {document_id}")
+        return
+    stored_key = (document.custom_metadata or {}).get("s3_key")
+    filename = document.filename
+    if (
+        s3_key != stored_key
+        or retrieval_mode != document.retrieval_mode
+        or document.processing_status not in ("pending", "processing")
+    ):
+        logger.warning(f"Ignoring stale processing job for document {document_id}")
+        return
+
+    upload_id = document_upload_id(stored_key, organization_id, filename)
+    if upload_id is None:
+        logger.warning(
+            f"Quarantining document {document_id} with invalid storage reference"
+        )
+        await db_client.quarantine_document(document_id, organization_id)
+        return
+    if upload_id != document.document_uuid:
+        # Some historical imports used a different UUID for the stored
+        # upload. Keep their last index, but never fetch an unbound file.
+        await db_client.update_document_status(
+            document_id,
+            "failed",
+            organization_id=organization_id,
+            error_message="The upload ID differs from the document ID. Review the original file.",
+        )
+        return
 
     temp_file_path = None
-    document = await db_client.get_document_by_id(
-        document_id, organization_id=organization_id,
-    )
-    if (
-        not document
-        or (document.custom_metadata or {}).get("s3_key") != s3_key
-        or not s3_key.startswith(f"knowledge_base/{organization_id}/{document.document_uuid}/")
-    ):
-        # Do not download, parse, or update a document owned by another tenant.
-        raise ValueError("El documento no pertenece a esta organización.")
-
     try:
-        await db_client.update_document_status(document_id, "processing")
+        if not await db_client.update_document_status(
+            document_id, "processing", organization_id=organization_id
+        ):
+            return
 
-        filename = document.filename
         file_extension = os.path.splitext(filename)[1] or ".bin"
 
         temp_file = tempfile.NamedTemporaryFile(delete=False, suffix=file_extension)
         temp_file_path = temp_file.name
         temp_file.close()
 
-        logger.info(f"Downloading file from S3: {s3_key}")
-        download_success = await storage_fs.adownload_file(s3_key, temp_file_path, max_size=MAX_FILE_SIZE_BYTES)
+        logger.info(f"Downloading file for document {document_id}")
+        download_success = await storage_fs.adownload_file(
+            stored_key, temp_file_path, max_size=MAX_FILE_SIZE_BYTES
+        )
         if not download_success:
-            raise Exception(f"Failed to download file from S3: {s3_key}")
+            raise RuntimeError("Failed to download the document")
         if not os.path.exists(temp_file_path):
             raise FileNotFoundError(f"Downloaded file not found: {temp_file_path}")
 
@@ -102,7 +126,10 @@ async def process_knowledge_base_document(
             )
             logger.warning(f"Document {document_id}: {error_message}")
             await db_client.update_document_status(
-                document_id, "failed", error_message=error_message
+                document_id,
+                "failed",
+                organization_id=organization_id,
+                error_message=error_message,
             )
             return
 
@@ -122,6 +149,7 @@ async def process_knowledge_base_document(
             )
             await db_client.update_document_metadata(
                 document_id,
+                organization_id=organization_id,
                 file_size_bytes=file_size,
                 file_hash=file_hash,
                 mime_type=mime_type,
@@ -129,6 +157,7 @@ async def process_knowledge_base_document(
             await db_client.update_document_status(
                 document_id,
                 "failed",
+                organization_id=organization_id,
                 error_message=error_message,
                 docling_metadata={
                     "duplicate_of": existing_doc.document_uuid,
@@ -139,6 +168,7 @@ async def process_knowledge_base_document(
 
         await db_client.update_document_metadata(
             document_id,
+            organization_id=organization_id,
             file_size_bytes=file_size,
             file_hash=file_hash,
             mime_type=mime_type,
@@ -188,16 +218,21 @@ async def process_knowledge_base_document(
             filename=filename,
             retrieval_mode=retrieval_mode,
             max_tokens=max_tokens,
+            organization_id=document.organization_id,
+            created_by=created_by_provider_id,
         )
 
         docling_metadata = processing_result.get("docling_metadata", {})
 
         if retrieval_mode == "full_document":
             full_text = processing_result.get("full_text") or ""
-            await db_client.update_document_full_text(document_id, full_text)
+            await db_client.update_document_full_text(
+                document_id, full_text, organization_id=organization_id
+            )
             await db_client.update_document_status(
                 document_id,
                 "completed",
+                organization_id=organization_id,
                 total_chunks=0,
                 docling_metadata=docling_metadata,
             )
@@ -214,7 +249,10 @@ async def process_knowledge_base_document(
             )
             logger.warning(f"Document {document_id}: {error_message}")
             await db_client.update_document_status(
-                document_id, "failed", error_message=error_message
+                document_id,
+                "failed",
+                organization_id=organization_id,
+                error_message=error_message,
             )
             return
 
@@ -229,34 +267,35 @@ async def process_knowledge_base_document(
             resolve_correlation=False,
         )
 
-        extracted_chunks = processing_result.get("chunks", [])
-        if not extracted_chunks:
-            raise ValueError("No se encontraron fragmentos de texto para indexar.")
+        async with aclosing(embedding_service):
+            extracted_chunks = processing_result.get("chunks", [])
+            if not extracted_chunks:
+                raise ValueError("No se encontraron fragmentos de texto para indexar.")
 
-        chunk_records = []
-        chunk_texts = []
-        for chunk in extracted_chunks:
-            contextualized = chunk.get("contextualized_text") or chunk["chunk_text"]
-            chunk_records.append(
-                KnowledgeBaseChunkModel(
-                    document_id=document_id,
-                    organization_id=organization_id,
-                    chunk_text=chunk["chunk_text"],
-                    contextualized_text=contextualized,
-                    chunk_index=chunk["chunk_index"],
-                    chunk_metadata=chunk.get("chunk_metadata") or {},
-                    embedding_model=embedding_service.get_model_id(),
-                    embedding_dimension=embedding_service.get_embedding_dimension(),
-                    token_count=chunk.get("token_count", 0),
+            chunk_records = []
+            chunk_texts = []
+            for chunk in extracted_chunks:
+                contextualized = chunk.get("contextualized_text") or chunk["chunk_text"]
+                chunk_records.append(
+                    KnowledgeBaseChunkModel(
+                        document_id=document_id,
+                        organization_id=organization_id,
+                        chunk_text=chunk["chunk_text"],
+                        contextualized_text=contextualized,
+                        chunk_index=chunk["chunk_index"],
+                        chunk_metadata=chunk.get("chunk_metadata") or {},
+                        embedding_model=embedding_service.get_model_id(),
+                        embedding_dimension=embedding_service.get_embedding_dimension(),
+                        token_count=chunk.get("token_count", 0),
+                    )
                 )
-            )
-            chunk_texts.append(contextualized)
+                chunk_texts.append(contextualized)
 
-        logger.info(
-            f"Generating embeddings for {len(chunk_texts)} chunks "
-            f"using {embedding_service.get_model_id()}"
-        )
-        embeddings = await _embed_texts_in_batches(embedding_service, chunk_texts)
+            logger.info(
+                f"Generating embeddings for {len(chunk_texts)} chunks "
+                f"using {embedding_service.get_model_id()}"
+            )
+            embeddings = await _embed_texts_in_batches(embedding_service, chunk_texts)
         if len(embeddings) != len(chunk_records):
             raise ValueError(
                 "Embedding count mismatch: "
@@ -275,6 +314,7 @@ async def process_knowledge_base_document(
         await db_client.update_document_status(
             document_id,
             "completed",
+            organization_id=organization_id,
             total_chunks=len(chunk_records),
             docling_metadata=docling_metadata,
         )
@@ -292,7 +332,7 @@ async def process_knowledge_base_document(
             "Error processing knowledge base document {}: {}", document_id, e
         )
         await db_client.update_document_status(
-            document_id, "failed", error_message=str(e)
+            document_id, "failed", organization_id=organization_id, error_message=str(e)
         )
         raise
 

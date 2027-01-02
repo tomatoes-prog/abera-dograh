@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from pipecat.utils.enums import EndTaskReason
 
 from api.routes.organization import router
-from api.services.auth.depends import get_user_with_selected_organization
+from api.services.auth.depends import get_user
 from api.services.workflow.disposition_codes import (
     END_TASK_REASON_DISPOSITION_CODES,
     SYSTEM_DISPOSITION_CODES,
@@ -17,8 +17,8 @@ from api.services.workflow.disposition_extraction import DEFAULT_DISPOSITION_COD
 def _make_test_app() -> FastAPI:
     app = FastAPI()
     app.include_router(router)
-    app.dependency_overrides[get_user_with_selected_organization] = lambda: (
-        SimpleNamespace(id=1, selected_organization_id=11)
+    app.dependency_overrides[get_user] = lambda: SimpleNamespace(
+        id=1, selected_organization_id=11
     )
     return app
 
@@ -48,12 +48,15 @@ def test_catalog_covers_every_disposition_the_pipeline_can_record():
     assert "call_transferred" in codes
 
 
-def test_catalog_exposes_end_task_reason_codes_for_superadmin_filters():
+def test_catalog_exposes_end_task_reason_codes_for_run_filters():
     catalog = _get_catalog(["XFER"])
 
     assert catalog["end_task_reason_codes"] == [
-        reason.value for reason in EndTaskReason
+        *(reason.value for reason in EndTaskReason),
+        "supervisor_ended",
     ]
+    assert "supervisor_ended" in catalog["system_codes"]
+    assert "supervisor_ended" in catalog["codes"]
     assert catalog["end_task_reason_codes"] == list(END_TASK_REASON_DISPOSITION_CODES)
     assert "XFER" not in catalog["end_task_reason_codes"]
 

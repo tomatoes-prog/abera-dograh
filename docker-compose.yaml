@@ -14,7 +14,10 @@
 
 services:
   postgres:
-    image: pgvector/pgvector:pg17
+    # Pinned, Debian release included: a data volume must keep running on the OS
+    # it was created under. Read "Postgres collation version mismatch" in
+    # https://docs.dograh.com/deployment/update before changing it.
+    image: pgvector/pgvector:1.0.0-pg17-bookworm
     environment:
       POSTGRES_USER: postgres
       # Sourced from .env. Defaults to "postgres"
@@ -53,6 +56,29 @@ services:
       interval: 3s
       timeout: 10s
       retries: 10
+    networks:
+      - app-network
+
+  minio:
+    # Built from the community MinIO fork by github.com/dograh-hq/minio; upstream
+    # MinIO no longer publishes images.
+    image: ${REGISTRY:-dograhai}/minio:2026.09.22
+    container_name: minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: "${MINIO_ROOT_USER:-minioadmin}"
+      MINIO_ROOT_PASSWORD: "${MINIO_ROOT_PASSWORD:-minioadmin}"
+      MINIO_API_CORS_ALLOW_ORIGIN: "*"
+    ports:
+      - "127.0.0.1:9000:9000" # Bind to localhost explicitly
+      - "127.0.0.1:9001:9001"
+    volumes:
+      - minio-data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     networks:
       - app-network
 
@@ -121,6 +147,8 @@ services:
   api:
     image: ${REGISTRY:-dograhai}/dograh-api:latest
     environment:
+      # online, bundled (offline snapshot only), or disabled
+      DOGRAH_UPDATES_MODE: "${DOGRAH_UPDATES_MODE:-online}"
       # Core application config
       ENVIRONMENT: "${ENVIRONMENT:-local}"
       LOG_LEVEL: "INFO"
@@ -140,6 +168,8 @@ services:
       # (localhost or a private/reserved IP), the API resolves a running Cloudflare
       # tunnel's URL only when ENABLE_CLOUDFLARE_TUNNEL=true.
       BACKEND_API_ENDPOINT: "${BACKEND_API_ENDPOINT:-}"
+      # The bundled UI listens on 3010, while a standalone Next dev server uses 3000.
+      UI_APP_URL: "${UI_APP_URL:-http://localhost:3010}"
 
       # Database configuration (using containerized postgres)
       DATABASE_URL: "postgresql+asyncpg://postgres:${POSTGRES_PASSWORD:-postgres}@postgres:5432/postgres"
@@ -162,6 +192,7 @@ services:
 
       # For a non-AWS S3-compatible server, also set these in Compose's .env
       # S3_ENDPOINT_URL        e.g. https://s3.example.com
+      # S3_PUBLIC_ENDPOINT_URL optional browser origin when the API uses a private endpoint
       # S3_SIGNATURE_VERSION   set "s3v4" if the server requires SigV4 (e.g. rustfs)
       # S3_ADDRESSING_STYLE    set "path" if the server / TLS cert requires path-style
       # The S3 backend issues real presigned URLs, so the bucket can stay private.
@@ -187,6 +218,7 @@ services:
 
       # Scrape /api/v1/metrics on each worker's own port. See deploy/observability.
       ENABLE_PROMETHEUS_METRICS: "${ENABLE_PROMETHEUS_METRICS:-false}"
+      METRICS_SCRAPE_TOKEN: "${METRICS_SCRAPE_TOKEN:-}"
       DOGRAH_DEVOPS_SECRET: "${DOGRAH_DEVOPS_SECRET:-}"
 
       # Trust X-Forwarded-* headers from any peer so uvicorn honors nginx's
@@ -207,11 +239,6 @@ services:
       # LANGFUSE_PUBLIC_KEY: ""
       # LANGFUSE_HOST: ""
       # LANGFUSE_PROJECT_ID: ""
-      # Traces are private by default. Set to "true" to make traces in the
-      # project above readable by anyone holding the trace URL, with no
-      # Langfuse login. Organizations that connected their own Langfuse project
-      # in the UI carry their own visibility setting instead.
-      LANGFUSE_TRACES_PUBLIC: "${LANGFUSE_TRACES_PUBLIC:-false}"
 
       # TURN server configuration (for WebRTC NAT traversal in remote server)
       # Uses time-limited credentials via TURN REST API (HMAC-SHA1).
@@ -269,6 +296,7 @@ services:
 
       # Server-side URL (SSR, internal Docker network)
       BACKEND_URL: "${BACKEND_URL:-http://api:8000}"
+      DOGRAH_UPDATES_MODE: "${DOGRAH_UPDATES_MODE:-online}"
       NODE_ENV: "oss"
       UI_DEFAULT_LOCALE: "${UI_DEFAULT_LOCALE:-es-419}"
 

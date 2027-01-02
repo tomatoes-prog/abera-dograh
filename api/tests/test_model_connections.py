@@ -429,12 +429,40 @@ async def test_tts_model_is_inferred_from_the_voice_and_must_agree_with_it(catal
     assert switched.effective.tts.voice == "flux-maeve-en"
 
 
+def test_catalog_infers_the_same_model_as_the_runtime_for_saved_deepgram_voices():
+    entry = service.model_connection_catalog()["services"]["tts"]["deepgram"]
+    model = entry["settings_schema"]["properties"]["model"]
+    for voice in ("flux-maeve-en", "aura-2-helena-en", "aura-asteria-en", "custom"):
+        inferred = next(
+            (
+                family
+                for prefix, family in model["default_by_voice_prefix"]
+                if voice.startswith(prefix)
+            ),
+            model["default"],
+        )
+        runtime = service._build_service(
+            "tts", "deepgram", {"api_key": "key"}, {}, {"voice": voice}
+        )
+        assert inferred == runtime.model
+
+
 def test_catalog_separates_credentials_connection_and_model_fields():
     entry = service.model_connection_catalog()["services"]["llm"]["google_vertex"]
     assert "credentials" in entry["credential_fields"]
     assert "project_id" in entry["connection_fields"]
     assert "fallback_model" not in entry["settings_schema"]["properties"]
     assert "api_key" not in entry["settings_schema"]["properties"]
+
+
+def test_catalog_exposes_empty_list_defaults_for_model_comparisons():
+    services = service.model_connection_catalog()["services"]
+    for role, provider, field in (
+        ("llm", "openrouter", "provider_order"),
+        ("stt", "dograh", "language_hints"),
+    ):
+        properties = services[role][provider]["settings_schema"]["properties"]
+        assert properties[field]["default"] == []
 
 
 @pytest.mark.parametrize(
@@ -625,7 +653,7 @@ async def test_http_connection_responses_and_errors_never_return_credentials(
     from httpx import ASGITransport, AsyncClient
 
     from api.routes.model_connections import router
-    from api.services.auth.depends import get_user_with_selected_organization
+    from api.services.auth.depends import get_user
 
     row = connection(provider, keys="private-secret")
     row.name = "Production account"
@@ -634,8 +662,8 @@ async def test_http_connection_responses_and_errors_never_return_credentials(
     )
     app = FastAPI()
     app.include_router(router)
-    app.dependency_overrides[get_user_with_selected_organization] = lambda: (
-        SimpleNamespace(selected_organization_id=1)
+    app.dependency_overrides[get_user] = lambda: SimpleNamespace(
+        selected_organization_id=1
     )
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
@@ -879,3 +907,65 @@ async def test_dograh_cannot_be_a_fallback_target(catalog, mode, condition):
             1, api_override={"llm_fallback": policy}
         )
     assert exc.value.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "model, exposes_eot",
+    [
+        ("nova-3-general", False),
+        ("nova-3-medical", False),
+        ("custom-nova-model", False),
+        ("flux-general-en", True),
+        ("flux-general-multi", True),
+    ],
+)
+@pytest.mark.parametrize("custom_settings", [False, True])
+async def test_only_flux_snapshots_include_eot_settings(
+    catalog, model, exposes_eot, custom_settings
+):
+    managed = connection()
+    catalog(managed, default=True)
+    deepgram = catalog(connection(provider="deepgram"))
+    turn_settings = {
+        "eot_threshold": 0.95,
+        "eager_eot_threshold": 0.6,
+        "eot_timeout_ms": 15000,
+    }
+    if not custom_settings:
+        turn_settings = {
+            "eot_threshold": 0.7,
+            "eager_eot_threshold": 0.5,
+            "eot_timeout_ms": 3000,
+        }
+    supplied_settings = turn_settings if custom_settings else {}
+    result = await service.resolve_model_configuration(
+        1,
+        workflow_override={
+            "stt": selection(deepgram, model=model, **supplied_settings)
+        },
+    )
+    settings = result.snapshot["services"]["stt"]["settings"]
+    serialized = result.effective.model_dump(mode="json")["stt"]
+    assert settings["model"] == model
+    for values in (settings, serialized):
+        if exposes_eot:
+            assert {key: values[key] for key in turn_settings} == turn_settings
+        else:
+            assert turn_settings.keys().isdisjoint(values)
+
+
+async def test_hosted_snapshot_pins_endpoint_when_credentials_rotate(
+    catalog, monkeypatch
+):
+    monkeypatch.setattr("api.utils.url_security.DEPLOYMENT_MODE", "saas")
+    row = connection("openai")
+    catalog(row, default=True, configuration=pipeline(row))
+    result = await service.resolve_model_configuration(1)
+    row.credentials = {"api_key": "rotated"}
+    restored = await service.hydrate_model_configuration_snapshot(1, result.snapshot)
+    assert restored.llm.api_key == "rotated"
+
+    row.connection_settings = {"base_url": "https://changed.example/v1"}
+    with pytest.raises(HTTPException, match="endpoint changed"):
+        await service.hydrate_model_configuration_snapshot(1, result.snapshot)

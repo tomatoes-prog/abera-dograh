@@ -4,32 +4,36 @@ import {
   AlertTriangle,
   ArrowUpCircle,
   AudioLines,
-  Brain,
   ChevronLeft,
   ChevronRight,
   CircleDollarSign,
   Database,
   FileText,
+  Headphones,
   Home,
   Key,
   LogOut,
   type LucideIcon,
   Megaphone,
+  Newspaper,
   Phone,
   Plug,
   Settings,
   ShieldCheck,
   TrendingUp,
   UserRound,
+  Users,
   Workflow,
   Wrench,
 } from "lucide-react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import React from "react";
 
+import type { ProductUpdateStatus } from "@/client/types.gen";
 import { BrandLogo } from "@/components/BrandLogo";
 import { SidebarTeamSwitcher } from "@/components/layout/SidebarTeamSwitcher";
+import { WorkspaceSwitcher } from "@/components/layout/WorkspaceSwitcher";
 import ThemeToggle from "@/components/ThemeSwitcher";
 import { Button } from "@/components/ui/button";
 import {
@@ -55,14 +59,17 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useAccess } from "@/context/AccessContext";
 import { useAppConfig } from "@/context/AppConfigContext";
 import { useLeadForms } from "@/context/LeadFormsContext";
 import { useTelephonyConfigWarnings } from "@/context/TelephonyConfigWarningsContext";
 import { useLatestReleaseVersion } from "@/hooks/useLatestReleaseVersion";
 import { useCopy } from "@/i18n/LocaleProvider";
 import { LocaleSwitcher } from "@/i18n/LocaleSwitcher";
-import type { LocalUser } from "@/lib/auth";
+import { AVAILABLE_ON_PAID_PLANS } from "@/lib/access/featureAvailability";
+import { Feature, type FeatureName, Perm, type Permission } from "@/lib/access/permissions";
 import { useAuth } from "@/lib/auth";
+import { accountProfile } from "@/lib/auth/profile";
 import { cn } from "@/lib/utils";
 
 
@@ -71,6 +78,13 @@ type SidebarNavItem = {
   url: string;
   icon: LucideIcon;
   showsTelephonyWarning?: boolean;
+  /**
+   * Workspace permission the page needs. Members without it do not see the
+   * link. Configuration pages ask for the permission to change things: a
+   * member who may only look gets nothing useful from a page of edit forms.
+   */
+  permission?: Permission;
+  feature?: FeatureName;
 };
 
 type SidebarNavSection = {
@@ -88,6 +102,11 @@ const NAV_SECTIONS: SidebarNavSection[] = [
         url: "/overview",
         icon: Home,
       },
+      {
+        title: "What’s new",
+        url: "/updates",
+        icon: Newspaper,
+      },
     ],
   },
   {
@@ -96,52 +115,56 @@ const NAV_SECTIONS: SidebarNavSection[] = [
       {
         title: "Voice Agents",
         url: "/workflow",
+        permission: Perm.WORKFLOWS_READ,
         icon: Workflow,
       },
       {
         title: "Providers",
         url: "/provider-connections",
+        permission: Perm.CREDENTIALS_MANAGE,
         icon: Plug,
-      },
-      {
-        title: "Models",
-        url: "/model-configurations",
-        icon: Brain,
       },
       {
         title: "Telephony",
         url: "/telephony-configurations",
+        permission: Perm.TELEPHONY_MANAGE,
         icon: Phone,
         showsTelephonyWarning: true,
       },
       {
         title: "Tools",
         url: "/tools",
+        permission: Perm.WORKFLOWS_READ,
         icon: Wrench,
       },
       {
         title: "Credentials",
         url: "/credentials",
+        permission: Perm.CREDENTIALS_MANAGE,
         icon: ShieldCheck,
       },
       {
         title: "Files",
         url: "/files",
+        permission: Perm.WORKFLOWS_READ,
         icon: Database,
       },
       {
         title: "Campaigns",
         url: "/campaigns",
+        permission: Perm.CAMPAIGNS_READ,
         icon: Megaphone,
       },
       {
         title: "Recordings",
         url: "/recordings",
+        permission: Perm.WORKFLOWS_READ,
         icon: AudioLines,
       },
       {
         title: "Developers",
         url: "/api-keys",
+        permission: Perm.API_KEYS_MANAGE,
         icon: Key,
       },
     ],
@@ -150,30 +173,45 @@ const NAV_SECTIONS: SidebarNavSection[] = [
     label: "MANAGE",
     items: [
       {
+        title: "Live Calls",
+        url: "/live-calls",
+        permission: Perm.CALLS_LISTEN,
+        feature: Feature.LIVE_CALLS,
+        icon: Headphones,
+      },
+      {
         title: "Agent Runs",
         url: "/usage",
+        permission: Perm.CALLS_READ,
         icon: TrendingUp,
       },
       {
         title: "Billing",
         url: "/billing",
+        permission: Perm.BILLING_READ,
         icon: CircleDollarSign,
       },
       {
         title: "Reports",
         url: "/reports",
+        permission: Perm.CALLS_READ,
         icon: FileText,
-      }
+      },
+      {
+        title: "Workspace",
+        url: "/workspace",
+        icon: Users,
+      },
     ],
   },
 ];
 
-export function AppSidebar() {
-    const copy = useCopy();
+export function AppSidebar({ updateStatus }: { updateStatus?: ProductUpdateStatus }) {
+  const copy = useCopy();
   const pathname = usePathname();
-  const router = useRouter();
   const { state, isMobile, setOpenMobile } = useSidebar();
   const { provider, logout, user } = useAuth();
+  const { access, can, hasFeature } = useAccess();
   const { config } = useAppConfig();
   const { openHireExpert } = useLeadForms();
   const {
@@ -191,10 +229,26 @@ export function AppSidebar() {
   // Check for updates only on self-hosted (OSS) deployments — cloud is managed for the user.
   const { latest: latestRelease, isBehind, isLatest } = useLatestReleaseVersion(
     versionInfo?.ui,
-    { enabled: config?.deploymentMode === "oss" },
+    {
+      enabled: config?.deploymentMode === "oss" && config.backendStatus === "reachable" && config.updatesMode === "online",
+      apiVersion: versionInfo?.api,
+      edition: config?.edition,
+    },
   );
 
+  // Community lists paid pages too; opening one explains where to get them.
+  const isCommunity = config?.deploymentMode === "oss" && config.edition === "community";
+  const isLocked = (item: SidebarNavItem) => !!item.feature && !hasFeature(item.feature);
+
   const isActive = (path: string) => pathname.startsWith(path);
+
+  const navSections = NAV_SECTIONS.map((section) => ({
+    ...section,
+    items: section.items.filter((item) =>
+      (item.url !== "/updates" || updateStatus?.latest_id || pathname === "/updates") &&
+      (!item.permission || can(item.permission)) && (!isLocked(item) || isCommunity)
+    ),
+  })).filter((section) => section.items.length > 0);
 
   const handleMobileNavClick = () => {
     if (isMobile) {
@@ -202,15 +256,19 @@ export function AppSidebar() {
     }
   };
 
-  const SidebarLink = ({ item }: { item: SidebarNavItem }) => {
-    const copy = useCopy();
+  const renderSidebarLink = (item: SidebarNavItem) => {
     const isItemActive = isActive(item.url);
     const Icon = item.icon;
+    const locked = isLocked(item);
     const showWarningDot = item.showsTelephonyWarning && hasTelephonyWarning;
+    const count = item.url === "/updates" ? updateStatus?.new_count ?? 0 : 0;
+    const countLabel = count === 1 ? copy("1 new update") : copy("{value0} new updates", {value0: count});
     const tooltip = {
       children: (
         <div className="notranslate" translate="no">
           <p>{copy(item.title)}</p>
+          {count > 0 && <p>{countLabel}</p>}
+          {locked && <p>{copy(AVAILABLE_ON_PAID_PLANS)}</p>}
           {showWarningDot && (
             <p className="text-amber-600 dark:text-amber-400">{copy(TELEPHONY_WARNING_COPY)}</p>
           )}
@@ -239,6 +297,8 @@ export function AppSidebar() {
       >
         <Link
           href={item.url}
+          aria-current={isItemActive ? "page" : undefined}
+          aria-label={count > 0 ? `${item.title}, ${countLabel}` : undefined}
           onClick={handleMobileNavClick}
           className={cn("relative", isCollapsed && "justify-center")}
           translate="no"
@@ -261,6 +321,19 @@ export function AppSidebar() {
           >
             {copy(item.title)}
           </span>
+          {count > 0 && (
+            <span
+              aria-hidden
+              className={cn(
+                "rounded-full bg-cta",
+                isCollapsed
+                  ? "absolute right-1 top-1 size-2 ring-2 ring-sidebar"
+                  : "min-w-5 px-1.5 text-center text-xs font-semibold leading-5 text-cta-foreground"
+              )}
+            >
+              {!isCollapsed && (count > 99 ? "99+" : count)}
+            </span>
+          )}
           {showWarningDot && (
             isCollapsed ? (
               warningIndicator
@@ -282,11 +355,8 @@ export function AppSidebar() {
 
   // Footer identity trigger: avatar initials only (no name), in a subtle
   // bordered circle. Same treatment expanded and collapsed.
-  const displayIdentity =
-    user?.displayName ||
-    (user as { primaryEmail?: string } | undefined)?.primaryEmail ||
-    (user as LocalUser | undefined)?.email ||
-    "";
+  const { name, email } = accountProfile(user);
+  const displayIdentity = name || email || "";
   const userInitials =
     displayIdentity
       .split(/[\s@]/)
@@ -299,6 +369,7 @@ export function AppSidebar() {
     <Button
       variant="ghost"
       size="icon"
+      aria-label={copy("Account menu")}
       className="h-7 w-7 shrink-0 cursor-pointer rounded-full border border-border/80 bg-muted/40 hover:bg-muted/60"
     >
       <span className="text-xs font-medium">{userInitials}</span>
@@ -352,22 +423,7 @@ export function AppSidebar() {
                 </span>
               )}
             </Link>
-            {isBehind && latestRelease && (
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <a
-                    href="https://docs.dograh.com/deployment/update"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 rounded-md border bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium leading-none text-amber-900 transition-opacity hover:opacity-80 dark:bg-amber-950 dark:text-amber-200"
-                  >
-                    <ArrowUpCircle className="h-3 w-3" />{copy("Update")}</a>
-                </TooltipTrigger>
-                <TooltipContent side="bottom">
-                  <p>{copy("Latest: ")}{latestRelease}{copy(" - click to see the update guide")}</p>
-                </TooltipContent>
-              </Tooltip>
-            )}
+
             {isLatest && (
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -389,15 +445,16 @@ export function AppSidebar() {
           </SidebarTrigger>
         </div>
 
-        {provider === "stack" && (
-          <div className={cn("mt-3 notranslate", isCollapsed && "hidden")} translate="no">
-            <SidebarTeamSwitcher />
+        {(provider === "stack" || access?.manages_membership) && (
+          <div className="mt-3 notranslate" translate="no">
+            {/* Stack owns teams on hosted; Dograh owns workspaces with local auth. */}
+            {provider === "stack" ? <SidebarTeamSwitcher /> : <WorkspaceSwitcher />}
           </div>
         )}
       </SidebarHeader>
 
       <SidebarContent className={cn("notranslate", isCollapsed && "px-0")} translate="no">
-        {NAV_SECTIONS.map((section, index) => (
+        {navSections.map((section, index) => (
           <SidebarGroup
             key={section.label ?? "overview"}
             className={index === 0 ? "mt-2" : "mt-6"}
@@ -415,8 +472,8 @@ export function AppSidebar() {
             )}
             <SidebarMenu>
               {section.items.filter((item) => item.url !== "/billing" || config?.dograhMpsEnabled).map((item) => (
-                <SidebarMenuItem key={copy(item.title)}>
-                  <SidebarLink item={item} />
+                <SidebarMenuItem key={item.title}>
+                  {renderSidebarLink(item)}
                 </SidebarMenuItem>
               ))}
             </SidebarMenu>
@@ -428,71 +485,70 @@ export function AppSidebar() {
         className={cn("p-3 notranslate", isCollapsed && "p-2")}
         translate="no"
       >
+        {isBehind && latestRelease && (
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <a
+                href="https://docs.dograh.com/deployment/update"
+                aria-label={copy("Update Dograh to v{value0}", {value0: latestRelease})}
+                target="_blank"
+                rel="noopener noreferrer"
+                className={cn("flex items-center gap-2 rounded-md px-2 py-2 text-xs font-medium text-amber-800 hover:bg-amber-100/70 dark:text-amber-300 dark:hover:bg-amber-950", isCollapsed && "justify-center")}
+              >
+                <ArrowUpCircle className="size-4 shrink-0" />
+                {!isCollapsed && <span>{copy("Update to v{value0}", {value0: latestRelease})}</span>}
+              </a>
+            </TooltipTrigger>
+            <TooltipContent side={isCollapsed ? "right" : "top"}>
+              <p>{copy("Update to v{value0}", {value0: latestRelease})}</p>
+              <p>{copy("UI v{value0} · API v{value1}", {value0: versionInfo?.ui ?? "", value1: versionInfo?.api ?? ""})}</p>
+            </TooltipContent>
+          </Tooltip>
+        )}
         <div className="space-y-2">
-          {provider !== "stack" && (
-            <div
-              className={cn(
-                "flex items-center justify-between gap-1 rounded-full border border-border/60 bg-muted/30 p-1",
-                isCollapsed && "flex-col"
-              )}
-            >
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  {userChipTrigger}
-                </DropdownMenuTrigger>
-                <DropdownMenuContent side="top" align="start" className="w-56">
-                  <DropdownMenuLabel className="font-normal">
-                    <div className="flex flex-col space-y-1">
-                      {(user as LocalUser | undefined)?.email && (
-                        <p className="text-xs text-muted-foreground">{(user as LocalUser).email}</p>
-                      )}
-                    </div>
-                  </DropdownMenuLabel>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onClick={() => router.push("/settings")} className="cursor-pointer">
-                    <Settings className="mr-2 h-4 w-4" />{copy("Platform Settings")}</DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => logout()} className="cursor-pointer">
-                    <LogOut className="mr-2 h-4 w-4" />{copy("Sign out")}</DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-              {hireExpertButton}
-            </div>
-          )}
-
-          {provider === "stack" && (
-            <div
-              className={cn(
-                "flex items-center justify-between gap-1 rounded-full border border-border/60 bg-muted/30 p-1",
-                isCollapsed && "flex-col"
-              )}
-            >
-              <DropdownMenu>
-                <DropdownMenuTrigger asChild>
-                  {userChipTrigger}
-                </DropdownMenuTrigger>
-                <DropdownMenuContent side="top" align="start" className="w-56">
-                  <DropdownMenuLabel className="font-normal">
-                    <div className="flex flex-col space-y-1">
-                      {user?.displayName && (
-                        <p className="text-sm font-medium">{user.displayName}</p>
-                      )}
-                      {(user as { primaryEmail?: string })?.primaryEmail && (
-                        <p className="text-xs text-muted-foreground">{(user as { primaryEmail?: string }).primaryEmail}</p>
-                      )}
-                    </div>
-                  </DropdownMenuLabel>
-                  <DropdownMenuSeparator />
-                  <DropdownMenuItem onClick={() => router.push("/handler/account-settings")} className="cursor-pointer">
-                    <Settings className="mr-2 h-4 w-4" />{copy("Account settings")}</DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => router.push("/settings")} className="cursor-pointer">
-                    <Settings className="mr-2 h-4 w-4" />{copy("Platform Settings")}</DropdownMenuItem>
-                  <DropdownMenuItem onClick={() => logout()} className="cursor-pointer">
-                    <LogOut className="mr-2 h-4 w-4" />{copy("Sign out")}</DropdownMenuItem>
-                </DropdownMenuContent>
-              </DropdownMenu>
-              {hireExpertButton}
-            </div>
-          )}
+          <div
+            className={cn(
+              "flex items-center justify-between gap-1 rounded-full border border-border/60 bg-muted/30 p-1",
+              isCollapsed && "flex-col"
+            )}
+          >
+            {/* The mobile sidebar already owns the modal focus and pointer lock. */}
+            <DropdownMenu modal={!isMobile}>
+              <DropdownMenuTrigger asChild>
+                {userChipTrigger}
+              </DropdownMenuTrigger>
+              <DropdownMenuContent side="top" align="start" className="w-56" inline={isMobile}>
+                <DropdownMenuLabel className="font-normal">
+                  <div className="flex flex-col space-y-1">
+                    {name && (
+                      <p className="text-sm font-medium">{name}</p>
+                    )}
+                    {email && (
+                      <p className="text-xs text-muted-foreground">{email}</p>
+                    )}
+                  </div>
+                </DropdownMenuLabel>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem asChild className="cursor-pointer">
+                  <Link href="/account-settings" onClick={handleMobileNavClick}>
+                    <UserRound className="mr-2 h-4 w-4" />
+                    {copy("Account Settings")}
+                  </Link>
+                </DropdownMenuItem>
+                <DropdownMenuItem asChild className="cursor-pointer">
+                  <Link href="/settings" onClick={handleMobileNavClick}>
+                    <Settings className="mr-2 h-4 w-4" />
+                    {copy("Platform Settings")}
+                  </Link>
+                </DropdownMenuItem>
+                <DropdownMenuItem onClick={() => logout()} className="cursor-pointer">
+                  <LogOut className="mr-2 h-4 w-4" />
+                  {copy("Sign out")}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            {hireExpertButton}
+          </div>
 
           <div className="flex justify-center"><LocaleSwitcher compact={isCollapsed} /></div>
           <div className="mt-1 flex justify-center">

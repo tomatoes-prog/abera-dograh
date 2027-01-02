@@ -10,6 +10,7 @@ import {
 } from "@xyflow/react";
 import { EdgeChange, NodeChange } from "@xyflow/system";
 import { useRouter } from "next/navigation";
+import posthog from "posthog-js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
@@ -26,6 +27,7 @@ import {
     TextChatInactivityTimeoutConstraints,
     WidgetTexts,
     WorkflowError,
+    WorkflowResponse,
 } from "@/client/types.gen";
 import { useNodeSpecs } from "@/components/flow/renderer";
 import { FlowEdge, FlowNode, FlowNodeData, NodeType } from "@/components/flow/types";
@@ -41,6 +43,7 @@ import {
     type WorkflowConfigurations,
 } from "@/types/workflow-configurations";
 
+import { defaultInterrupt } from "../utils/publishReview";
 
 // Pull a WorkflowError[] out of any validate-shaped payload — works whether
 // the body is the raw `{ is_valid, errors }` (validate success-with-errors)
@@ -90,27 +93,17 @@ function buildNewNode(
     };
 }
 
-// Look up the spec default for `allow_interrupt`. Used as a load-time
-// fallback for older saved workflows whose nodes lack the field.
-function specAllowInterrupt(
-    type: string,
-    bySpecName: Map<string, NodeSpec>,
-): boolean | undefined {
-    const prop = bySpecName.get(type)?.properties.find((p) => p.name === "allow_interrupt");
-    return prop?.default as boolean | undefined;
-}
-
-/** The version a save landed in, from the update response. */
-export type SavedVersion = { versionNumber?: number; versionStatus?: string };
-
 interface UseWorkflowStateProps {
-    /**
-     * Called after a settings, variables or dictionary save with the version
-     * it landed in: saving a published workflow turns it into a draft.
-     */
-    onVersionSaved?: (version: SavedVersion) => void;
+    editingDisabled?: boolean;
+    /** All save paths, including Ctrl+S, report the exact persisted snapshot. */
+    onVersionSaved?: (version: WorkflowResponse) => void;
     initialWorkflowName: string;
     workflowId: number;
+    /**
+     * How the agent was first created (builder | template | blank | unknown),
+     * for analytics attribution on manual node edits. Immutable.
+     */
+    createdVia?: string | null;
     initialFlow?: {
         nodes: FlowNode[];
         edges: FlowEdge[];
@@ -131,13 +124,14 @@ export const useWorkflowState = ({
     initialFlow,
     initialTemplateContextVariables,
     initialWorkflowConfigurations,
+    createdVia,
     user,
     onVersionSaved,
+    editingDisabled = false,
 }: UseWorkflowStateProps) => {
     const copy = useCopy();
-    const reportVersion = useCallback((data: { version_number?: number | null; version_status?: string | null } | undefined) => {
-        if (!data || !onVersionSaved) return;
-        onVersionSaved({ versionNumber: data.version_number ?? undefined, versionStatus: data.version_status ?? undefined });
+    const reportVersion = useCallback((data?: WorkflowResponse) => {
+        if (data) onVersionSaved?.(data);
     }, [onVersionSaved]);
     const router = useRouter();
     const rfInstance = useRef<ReactFlowInstance<FlowNode, FlowEdge> | null>(null);
@@ -183,7 +177,14 @@ export const useWorkflowState = ({
         markNodeAsInvalid,
         markEdgeAsInvalid,
         setRfInstance,
+        setCreatedVia,
     } = useWorkflowStore();
+
+    // Publish the immutable creation origin into the store so node-level
+    // handlers can stamp workflow_origin on manual edit/delete analytics.
+    useEffect(() => {
+        setCreatedVia(createdVia ?? null);
+    }, [createdVia, setCreatedVia]);
 
     // Get undo/redo functions from the store
     const undo = useWorkflowStore((state) => state.undo);
@@ -254,7 +255,7 @@ export const useWorkflowState = ({
 
         const initialNodes = initialFlow?.nodes?.length
             ? initialFlow.nodes.map((node) => {
-                const fallbackAllowInterrupt = specAllowInterrupt(node.type, bySpecName) ?? false;
+                const fallbackAllowInterrupt = defaultInterrupt(node.type, bySpecName);
                 return {
                     ...node,
                     data: {
@@ -288,6 +289,7 @@ export const useWorkflowState = ({
     // Set up keyboard shortcuts for undo/redo
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
+            if (editingDisabled) return;
             // Check if we're in an input field
             const target = e.target as HTMLElement;
             if (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') {
@@ -315,7 +317,7 @@ export const useWorkflowState = ({
 
         window.addEventListener('keydown', handleKeyDown);
         return () => window.removeEventListener('keydown', handleKeyDown);
-    }, [undo, redo, canUndo, canRedo]);
+    }, [undo, redo, canUndo, canRedo, editingDisabled]);
 
     const handleNodeSelect = useCallback((nodeType: string) => {
         if (!rfInstance.current) return;
@@ -345,9 +347,11 @@ export const useWorkflowState = ({
         captureAnalyticsEvent(PostHogEvent.WORKFLOW_NODE_ADDED, {
             node_type: nodeType,
             workflow_id: workflowId,
+            workflow_origin: createdVia ?? "unknown",
+            source: "manual",
         });
         setIsAddNodePanelOpen(false);
-    }, [nodes, setIsAddNodePanelOpen, workflowId, bySpecName]);
+    }, [nodes, setIsAddNodePanelOpen, bySpecName, createdVia, workflowId]);
 
     const handleNameChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         setWorkflowName(e.target.value);
@@ -397,9 +401,9 @@ export const useWorkflowState = ({
         }
     }, [workflowId, user, applyWorkflowErrors]);
 
-    // Save workflow function. Returns version info from the API response.
-    const saveWorkflow = useCallback(async (updateWorkflowDefinition: boolean = true): Promise<SavedVersion | undefined> => {
-        if (!user?.id || !rfInstance.current) return;
+    // Save the graph and report the server snapshot, just like settings saves.
+    const saveWorkflow = useCallback(async (updateWorkflowDefinition: boolean = true): Promise<void> => {
+        if (editingDisabled || !user?.id || !rfInstance.current) return;
         // Read nodes/edges from the Zustand store (synchronously up-to-date)
         // and viewport from the ReactFlow instance to build the flow object.
         // This avoids a race condition where rfInstance.toObject() may return
@@ -425,7 +429,6 @@ export const useWorkflowState = ({
         }
         const viewport = rfInstance.current.getViewport();
         const flow = { nodes: currentNodes, edges: currentEdges, viewport };
-        let result: SavedVersion | undefined;
         let saveSucceeded = false;
         try {
             const response = await updateWorkflowApiV1WorkflowWorkflowIdPut({
@@ -461,10 +464,7 @@ export const useWorkflowState = ({
                         | undefined;
                     if (wf?.nodes) setNodes(wf.nodes);
                     if (wf?.edges) setEdges(wf.edges);
-                    result = {
-                        versionNumber: response.data.version_number ?? undefined,
-                        versionStatus: response.data.version_status ?? undefined,
-                    };
+                    reportVersion(response.data);
                     saveSucceeded = true;
                 }
             }
@@ -479,8 +479,20 @@ export const useWorkflowState = ({
         if (saveSucceeded) {
             await validateWorkflow();
         }
-        return result;
-    }, [user?.id, specs, copy, workflowId, workflowName, applyWorkflowErrors, setIsDirty, setNodes, setEdges, validateWorkflow]);
+    }, [
+        reportVersion,
+        workflowId,
+        workflowName,
+        setIsDirty,
+        setNodes,
+        setEdges,
+        user,
+        validateWorkflow,
+        editingDisabled,
+        applyWorkflowErrors,
+        specs,
+        copy,
+    ]);
 
     // Set up keyboard shortcut for save (Cmd/Ctrl + S)
     useEffect(() => {
@@ -525,12 +537,26 @@ export const useWorkflowState = ({
     const onNodesChange: OnNodesChange = useCallback(
         (changes) => {
             const currentNodes = useWorkflowStore.getState().nodes;
+            // Keyboard / canvas / multi-node deletes arrive here as 'remove'
+            // changes (the per-node trash button uses the store directly and is
+            // captured in GenericNode, so these paths don't double-count).
+            for (const change of changes) {
+                if (change.type === "remove") {
+                    const removed = currentNodes.find(node => node.id === change.id);
+                    posthog.capture(PostHogEvent.WORKFLOW_NODE_DELETED, {
+                        node_type: removed?.type ?? "unknown",
+                        workflow_id: workflowId,
+                        workflow_origin: createdVia ?? "unknown",
+                        source: "manual",
+                    });
+                }
+            }
             const newNodes = applyNodeChanges(changes, currentNodes) as FlowNode[];
             // Cast changes to FlowNode type - safe because setNodes only uses the type field
             // to determine history tracking, not the actual item data
             setNodes(newNodes, changes as NodeChange<FlowNode>[]);
         },
-        [setNodes],
+        [setNodes, createdVia, workflowId],
     );
 
     const onDelete = useCallback(() => {
@@ -660,6 +686,20 @@ export const useWorkflowState = ({
         }
     }, [workflowId, workflowName, user, setDictionary, setWorkflowConfigurations, workflowConfigurationDefaults, reportVersion, copy]);
 
+    // Take the name and settings saved from outside this page (by the
+    // assistant) into the store, so the next save here does not send the old
+    // ones back.
+    const loadSaved = useCallback((saved: Pick<WorkflowResponse, 'name' | 'workflow_configurations'>) => {
+        const configurations = resolveWorkflowConfigurations(
+            saved.workflow_configurations as Partial<WorkflowConfigurations> | null,
+            workflowConfigurationDefaults,
+        );
+        setWorkflowConfigurations(configurations);
+        setDictionary(configurations.dictionary ?? '');
+        // Set directly, as setWorkflowName would mark the canvas unsaved.
+        useWorkflowStore.setState({ workflowName: saved.name });
+    }, [workflowConfigurationDefaults, setWorkflowConfigurations, setDictionary]);
+
     // Update rfInstance when it changes
     useEffect(() => {
         if (rfInstance.current) {
@@ -682,6 +722,8 @@ export const useWorkflowState = ({
         workflowValidationErrors,
         templateContextVariables,
         workflowConfigurations,
+        workflowConfigurationDefaults,
+        workflowConfigurationDefaultsLoaded,
         defaultCallDispositions,
         defaultAnswerClassifierPrompt,
         textChatInactivityTimeoutConstraints,
@@ -702,6 +744,7 @@ export const useWorkflowState = ({
         saveTemplateContextVariables,
         saveWorkflowConfigurations,
         saveDictionary,
+        loadSaved,
         // Export undo/redo state
         undo,
         redo,

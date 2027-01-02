@@ -978,6 +978,16 @@ export interface components {
             spec_version: string;
             /** Node Types */
             node_types: components["schemas"]["NodeSpec"][];
+            /**
+             * Platform Variables
+             * @description Template variables Dograh sets in every run, test calls included (for example `workflow_run_id`), so a workflow never needs a value for them.
+             */
+            platform_variables?: string[];
+            /**
+             * Pre Call Fetch Variables
+             * @description Template variables Dograh fills in when rendering the Start-node pre-call fetch request (`pre_call_fetch_*` fields).
+             */
+            pre_call_fetch_variables?: string[];
         };
         /**
          * NumberInputOptions
@@ -1326,9 +1336,10 @@ export interface components {
          *
          *     Most of how a handoff sounds is fixed: the caller hears a ringer while the
          *     next agent is prepared. The handover line is configurable because it is
-         *     caller-facing and Dograh runs in more than one language, and so is whether
-         *     the next agent opens with its greeting, because an agent that greets
-         *     callers on its own number should not re-introduce itself mid-conversation.
+         *     caller-facing and Dograh runs in more than one language, and so is how the
+         *     next agent opens: an agent that greets callers on its own number should
+         *     not re-introduce itself mid-conversation, and one that only ever answers
+         *     handoffs needs a line of its own before it picks the conversation up.
          */
         TransferAgentConfig: {
             /**
@@ -1337,11 +1348,17 @@ export interface components {
              */
             workflow_id: number;
             /**
-             * Play Greeting
-             * @description Whether the destination agent opens with its Start Call greeting. When false, it skips the greeting and opens with a reply generated from the handover note, continuing the conversation instead of introducing itself.
-             * @default true
+             * Greeting Mode
+             * @description How the destination agent opens. 'start_greeting' plays its Start Call greeting and waits for the caller. 'continue' skips the greeting and opens with a reply generated from the handover note. 'introduce_and_continue' speaks the introduction in the destination's own voice and then opens with a generated reply, so the caller hears who picked up without having to repeat themselves.
+             * @default start_greeting
+             * @enum {string}
              */
-            play_greeting: boolean;
+            greeting_mode: "start_greeting" | "continue" | "introduce_and_continue";
+            /**
+             * Introduction
+             * @description What the destination agent says as it takes over, in its own voice, before its first generated reply. Required with greeting_mode 'introduce_and_continue' and not accepted otherwise. Supports template variables.
+             */
+            introduction?: string | null;
         };
         /**
          * TransferAgentToolDefinition
@@ -1515,12 +1532,6 @@ export interface components {
              * @default false
              */
             context_compaction_enabled: boolean;
-            /**
-             * Realtime History Compaction Turns
-             * @description Realtime only: summarize and delete server-side history every N completed turns, keeping recent turns verbatim. 0 disables.
-             * @default 0
-             */
-            realtime_history_compaction_turns: number;
             /**
              * Tts Cache Enabled
              * @description Reuse generated speech for repeated phrases. Supports MiniMax TTS.

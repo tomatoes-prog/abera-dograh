@@ -1,3 +1,5 @@
+import type { ModelConfigurationOverride } from "@/client/types.gen";
+
 import type { ConfigurationEditorMode, ConfigurationSpec, FallbackPolicy, FieldSchema, ModelConnectionCatalog, ProviderCatalogEntry, ProviderConnection, ServiceRole, ServiceSelection } from "./types";
 import { ROLES } from "./types";
 
@@ -47,10 +49,13 @@ export function fieldForModel(schema: FieldSchema, values: Record<string, unknow
         } catch { /* Incomplete URL: retain standard constraints until valid. */ }
         result = { ...result, maximum: isCustom ? undefined : endpoint.maximum,
             anyOf: result.anyOf?.map(option => option.type === "number" ? { ...option, maximum: isCustom ? undefined : endpoint.maximum } : option) };
-        if (isCustom) result.description = endpoint.description;
+        if (isCustom) {
+            result.description = endpoint.description;
+            result.model_constraints = endpoint.model_constraints ?? schema.model_constraints;
+        }
     }
     const model = String(values.model || "");
-    const rule = schema.model_constraints?.find(item => matchesModel(item.pattern, model));
+    const rule = result.model_constraints?.find(item => matchesModel(item.pattern, model));
     if (rule) result = { ...result, ...rule };
     return result;
 }
@@ -63,10 +68,18 @@ export function isFieldVisible(schema: FieldSchema, model?: unknown, language?: 
         && !schema.readOnly;
 }
 
-export function schemaDefaults(schema?: FieldSchema): Record<string, unknown> {
-    return Object.fromEntries(Object.entries(schema?.properties || {})
+export function schemaDefaults(schema?: FieldSchema, settings?: Record<string, unknown> | null): Record<string, unknown> {
+    const defaults = Object.fromEntries(Object.entries(schema?.properties || {})
         .filter(([, field]) => !field.readOnly && field.default !== undefined)
         .map(([name, field]) => [name, field.default]));
+    // Legacy TTS selections may name only a voice. Use the same model family
+    // as the runtime before deciding which settings are visible or changed.
+    const voice = settings?.voice;
+    if (settings?.model == null && typeof voice === "string") {
+        const match = schema?.properties?.model?.default_by_voice_prefix?.find(([prefix]) => voice.startsWith(prefix));
+        if (match) defaults.model = match[1];
+    }
+    return defaults;
 }
 
 export function compatibleConnections(catalog: ModelConnectionCatalog, connections: ProviderConnection[], role: ServiceRole) {
@@ -78,9 +91,12 @@ export function compatibleConnections(catalog: ModelConnectionCatalog, connectio
     });
 }
 
-export function configurationMode(configuration: ConfigurationSpec, connections: ProviderConnection[]): ConfigurationEditorMode {
+export function configurationMode(
+    configuration: Pick<ModelConfigurationOverride, "mode" | "llm" | "stt" | "tts" | "embeddings">,
+    connections: readonly Pick<ProviderConnection, "uuid" | "provider">[],
+): ConfigurationEditorMode {
     if (configuration.mode === "realtime") return "realtime";
-    const uuid = configuration.llm.provider_connection_uuid;
+    const uuid = configuration.llm?.provider_connection_uuid;
     const managed = connections.find(connection => connection.uuid === uuid)?.provider === "dograh"
         && (["stt", "tts"] as const).every(role => configuration[role]?.provider_connection_uuid === uuid)
         && (!configuration.embeddings || configuration.embeddings.provider_connection_uuid === uuid);
@@ -135,22 +151,28 @@ export function configurationForMode(mode: ConfigurationEditorMode, configuratio
 }
 
 export function cleanSettings(settings: Record<string, unknown>, schema?: FieldSchema, connectionSettings: Record<string, unknown> = {}) {
-    const values = { ...schemaDefaults(schema), ...connectionSettings, ...settings };
+    const values = { ...schemaDefaults(schema, settings), ...connectionSettings, ...settings };
     return Object.fromEntries(Object.entries(settings).filter(([name]) => {
         const field = schema?.properties?.[name];
         return Boolean(field && isFieldVisible(fieldForModel(field, values), values.model, values.language));
     }));
 }
 
-/** Clear fields whose value was scoped to the sibling that just changed. The value
- *  is set to null rather than removed so the form does not show the schema default,
- *  which belongs to the previous choice; the server picks the new choice's default. */
+/** Clear or re-default fields whose value was scoped to the sibling that just changed.
+ *  If the dependent field provides model_options for the new choice, its first option
+ *  is selected as default. Otherwise, the value is set to null rather than removed
+ *  so the form does not show the schema default belonging to the previous choice. */
 export function resetDependentFields(settings: Record<string, unknown>, schema: FieldSchema | undefined, changed: string): Record<string, unknown> {
     const dependents = Object.entries(schema?.properties || {})
         .filter(([name, field]) => name !== changed && resolveFieldSchema(field, schema).reset_on_change?.includes(changed))
-        .map(([name]) => name);
+        .map(([name, field]) => {
+            const resolved = resolveFieldSchema(field, schema);
+            const parentValue = String(settings[changed] ?? "");
+            const modelDefault = resolved.model_options?.[parentValue]?.[0];
+            return [name, modelDefault ?? null];
+        });
     if (!dependents.length) return settings;
-    return { ...settings, ...Object.fromEntries(dependents.map(name => [name, null])) };
+    return { ...settings, ...Object.fromEntries(dependents) };
 }
 
 export function cleanFallbackPolicy(policy: FallbackPolicy, catalog: ModelConnectionCatalog, connections: ProviderConnection[]): FallbackPolicy {
@@ -158,6 +180,26 @@ export function cleanFallbackPolicy(policy: FallbackPolicy, catalog: ModelConnec
         const connection = connections.find(item => item.uuid === rule.target.provider_connection_uuid);
         return { ...rule, target: { ...rule.target, settings: cleanSettings(rule.target.settings, connection ? catalog.services.llm?.[connection.provider]?.settings_schema : undefined, connection?.connection_settings) } };
     }) };
+}
+
+export function duplicatesPrimaryLLM(primary: ServiceSelection, target: ServiceSelection, catalog: ModelConnectionCatalog, connections: ProviderConnection[]): boolean {
+    if (!primary.provider_connection_uuid || primary.provider_connection_uuid !== target.provider_connection_uuid) return false;
+    const connection = connections.find(item => item.uuid === primary.provider_connection_uuid);
+    const schema = connection && catalog.services.llm?.[connection.provider]?.settings_schema;
+    if (!schema) return false;
+    // The resolver compares the effective settings on the same account. A
+    // saved service may omit defaults that the picker fills in explicitly.
+    const effective = (selection: ServiceSelection) => ({
+        ...schemaDefaults(schema),
+        ...cleanSettings(selection.settings, schema, connection.connection_settings),
+    });
+    const a = effective(primary);
+    const b = effective(target);
+    return Object.keys(schema.properties ?? {}).every(key => JSON.stringify(a[key]) === JSON.stringify(b[key]));
+}
+
+export function activeRoles(mode: ConfigurationSpec["mode"]): ServiceRole[] {
+    return mode === "realtime" ? ["llm", "realtime", "embeddings"] : ["llm", "stt", "tts", "embeddings"];
 }
 
 export function cleanConfiguration(configuration: ConfigurationSpec, catalog: ModelConnectionCatalog, connections: ProviderConnection[]): ConfigurationSpec {
@@ -168,8 +210,8 @@ export function cleanConfiguration(configuration: ConfigurationSpec, catalog: Mo
     } else if (result.llm_fallback) {
         result.llm_fallback = cleanFallbackPolicy(result.llm_fallback, catalog, connections);
     }
-    // Do not send inactive mode roles; stale settings must never authorize or execute.
-    const roles: ServiceRole[] = configuration.mode === "pipeline" ? ["llm", "stt", "tts", "embeddings"] : ["llm", "realtime", "embeddings"];
+    // An unchanged selection can still predate the current provider schema.
+    const roles = activeRoles(configuration.mode);
     for (const role of ROLES) {
         if (!roles.includes(role)) { delete result[role]; continue; }
         const selection = result[role];

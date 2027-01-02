@@ -16,13 +16,14 @@ from fastapi import (
 )
 from loguru import logger
 from pipecat.utils.run_context import set_current_run_id
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from starlette.datastructures import Headers, MutableHeaders
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from api.constants import ENABLE_COTURN, FORCE_TURN_RELAY
 from api.db import db_client
-from api.enums import CallType, WorkflowRunMode
+from api.db.embed_token_client import EmbedReservation, EmbedUsageUnavailable
+from api.enums import CallType, EmbedTokenKind, WorkflowRunMode
 from api.routes.turn_credentials import (
     TURN_SECRET,
     TurnCredentialsResponse,
@@ -40,6 +41,8 @@ from api.services.workflow.embed_session_service import (
     EmbedSessionValidationError,
     EmbedTokenNotFoundError,
     authorize_embed_workflow_run_start,
+    get_request_origin,
+    require_embed_creator,
     resolve_embed_session,
     validate_embed_origin,
 )
@@ -49,10 +52,17 @@ from api.services.workflow.embed_text_chat_service import (
     stream_embed_text_chat_turn,
 )
 from api.services.workflow.run_creation import prepare_workflow_run_inputs
+from api.services.workflow.share_links import (
+    allow_share_init,
+    legacy_limit_reached,
+    share_run_annotations,
+)
+from api.services.workflow.share_logos import logo_data_url
 from api.services.workflow.text_chat_session_service import (
     TextChatPendingTurnLostError,
     TextChatSessionExecutionError,
     TextChatSessionRevisionConflictError,
+    guard_chat_start,
 )
 from api.services.workflow.text_chat_stream import TextChatEventStreamResponse
 
@@ -86,6 +96,16 @@ class InitEmbedResponse(BaseModel):
     chat_session: PublicEmbedChatSessionResponse | None = None
 
 
+class SharePreview(BaseModel):
+    """Only content explicitly chosen for public display on this link."""
+
+    display_name: str
+    description: str
+    logo_data_url: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+
 class EmbedConfigResponse(BaseModel):
     """Response model for embed configuration"""
 
@@ -108,19 +128,12 @@ class EmbedConfigResponse(BaseModel):
     # restrict ICE to relay candidates for TURN diagnostics.
     turn_enabled: bool
     force_turn_relay: bool
+    share_preview: SharePreview | None = None
 
 
 def generate_session_token() -> str:
     """Generate a cryptographically secure session token"""
     return f"emb_session_{secrets.token_urlsafe(32)}"
-
-
-def get_request_origin(request: Request) -> str:
-    """Extract origin from request headers, falling back to referer if not present."""
-    origin = request.headers.get("origin", "")
-    if not origin:
-        origin = request.headers.get("referer", "")
-    return origin
 
 
 def _cors_response(origin: str, methods: str) -> Response:
@@ -325,7 +338,7 @@ async def _initialize_embed_session(
         raise HTTPException(status_code=403, detail="Embed token is inactive")
 
     # Check expiration
-    if embed_token.expires_at and embed_token.expires_at < datetime.now(UTC):
+    if embed_token.expires_at and embed_token.expires_at <= datetime.now(UTC):
         raise HTTPException(status_code=403, detail="Embed token has expired")
 
     # Validate domain
@@ -338,11 +351,14 @@ async def _initialize_embed_session(
     if origin:
         _allow_embed_origin(response, origin)
 
+    is_share = embed_token.kind == EmbedTokenKind.SHARE.value
+    if is_share and not await allow_share_init(embed_token):
+        raise HTTPException(429, "Too many call attempts. Try again in a minute.")
+    # Share settings contain private context. Never spread them into public responses.
+    settings = {} if is_share else (embed_token.settings or {})
     # Widget type is derived from the embed token's settings — never from the
     # request — so a client can't turn a voice token into a chat session.
-    widget_type = (
-        "chat" if (embed_token.settings or {}).get("widgetType") == "chat" else "voice"
-    )
+    widget_type = "chat" if settings.get("widgetType") == "chat" else "voice"
     is_chat = widget_type == "chat"
     if stream_response and not is_chat:
         raise HTTPException(status_code=400, detail="Not a chat widget")
@@ -355,15 +371,10 @@ async def _initialize_embed_session(
             status_code=429, detail="Too many chat sessions. Please try again shortly"
         )
 
-    # This conditional update is the authoritative usage-limit check. Keeping
-    # the comparison and increment in one statement prevents parallel public
-    # requests from all passing a stale in-memory usage_count check.
-    usage_reserved = await db_client.reserve_embed_token_usage(
-        embed_token.id, embed_token.organization_id
-    )
-    if not usage_reserved:
-        raise HTTPException(status_code=403, detail="Embed token usage limit exceeded")
+    await require_embed_creator(embed_token)
 
+    # Reserve the use, insert the run and publish the session in one transaction.
+    session_token = generate_session_token()
     # Create workflow run
     try:
         workflow = await db_client.get_workflow(
@@ -371,12 +382,16 @@ async def _initialize_embed_session(
         )
         if not workflow:
             raise ValueError("Workflow not found")
+        if is_share and workflow.released_definition is None:
+            raise HTTPException(403, "Agent unavailable")
         run_inputs = await prepare_workflow_run_inputs(db_client, workflow)
         # Visitor context comes from the host page (script URL params or the
         # data-dograh-context attribute) and is addressable from prompts as
         # {{initial_context.<name>}}.
-        context_variables = sanitize_embed_context_variables(
-            init_request.context_variables
+        context_variables = (
+            (embed_token.settings or {}).get("context", {})
+            if is_share
+            else sanitize_embed_context_variables(init_request.context_variables)
         )
         if is_chat:
             mode = WorkflowRunMode.TEXTCHAT.value
@@ -402,32 +417,22 @@ async def _initialize_embed_session(
             call_type=CallType.INBOUND,
             initial_context=initial_context,
             definition_id=run_inputs.definition_id,
+            embed=EmbedReservation(
+                token_id=embed_token.id,
+                session_token=session_token,
+                client_ip=request.client.host if request.client else None,
+                user_agent=request.headers.get("user-agent", "")[:500],
+                origin=origin[:255],
+                expires_at=datetime.now(UTC) + timedelta(hours=1),
+                annotations=share_run_annotations(embed_token) if is_share else None,
+            ),
         )
-        if is_chat:
-            workflow_run = await db_client.update_workflow_run(
-                workflow_run.id,
-                annotations={"embed": {"source": "embed_widget", "modality": "text"}},
-            )
+    except HTTPException:
+        raise
+    except EmbedUsageUnavailable:
+        raise HTTPException(status_code=403, detail="Embed token usage limit exceeded")
     except Exception as e:
-        logger.error(f"Failed to create workflow run: {e}")
-        raise HTTPException(status_code=500, detail="Failed to create workflow run")
-
-    # Generate session token
-    session_token = generate_session_token()
-
-    # Create embed session
-    try:
-        await db_client.create_embed_session(
-            session_token=session_token,
-            embed_token_id=embed_token.id,
-            workflow_run_id=workflow_run.id,
-            client_ip=request.client.host if request.client else None,
-            user_agent=request.headers.get("user-agent", "")[:500],
-            origin=origin[:255],
-            expires_at=datetime.now(UTC) + timedelta(hours=1),  # 1 hour expiry
-        )
-    except Exception as e:
-        logger.error(f"Failed to create embed session: {e}")
+        logger.error(f"Failed to initialize embed session: {e}")
         raise HTTPException(status_code=500, detail="Failed to create session")
 
     # Seed the greeting turn after quota authorization. The streaming endpoint
@@ -436,43 +441,53 @@ async def _initialize_embed_session(
     chat_session = None
     if is_chat:
         set_current_run_id(workflow_run.id)
-        quota_result = await authorize_embed_workflow_run_start(
-            embed_token=embed_token,
-            workflow_run_id=workflow_run.id,
-        )
-        if not quota_result.has_quota:
-            raise HTTPException(
-                status_code=402, detail="The agent is unavailable right now"
+        async with guard_chat_start(workflow_run.id, embed_token.organization_id):
+            quota_result = await authorize_embed_workflow_run_start(
+                embed_token=embed_token,
+                workflow_run_id=workflow_run.id,
             )
-        try:
-            text_session = await start_embed_text_chat(
-                workflow_id=embed_token.workflow_id,
-                run_id=workflow_run.id,
-                defer_execution=stream_response,
-            )
-        except (
-            TextChatSessionRevisionConflictError,
-            TextChatPendingTurnLostError,
-            TextChatSessionExecutionError,
-        ) as e:
-            # Public surface: log the specifics, return a generic detail.
-            logger.error(f"Embed chat greeting failed for run {workflow_run.id}: {e}")
-            raise HTTPException(status_code=500, detail="Assistant failed to respond")
-        if stream_response:
-            response = TextChatEventStreamResponse(
-                stream_embed_text_chat_turn(text_session, session_token=session_token),
-                headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-            )
-            if origin:
-                _allow_embed_origin(response, origin)
-            return response
-        chat_session = build_public_chat_session_response(text_session)
+            if not quota_result.has_quota:
+                raise HTTPException(
+                    status_code=getattr(quota_result, "status_code", 402),
+                    detail="The agent is unavailable right now",
+                )
+            try:
+                text_session = await start_embed_text_chat(
+                    workflow_id=embed_token.workflow_id,
+                    run_id=workflow_run.id,
+                    defer_execution=stream_response,
+                )
+            except (
+                TextChatSessionRevisionConflictError,
+                TextChatPendingTurnLostError,
+                TextChatSessionExecutionError,
+            ) as e:
+                # Public surface: log the specifics, return a generic detail.
+                logger.error(
+                    f"Embed chat greeting failed for run {workflow_run.id}: {e}"
+                )
+                raise HTTPException(
+                    status_code=500, detail="Assistant failed to respond"
+                )
+            if stream_response:
+                response = TextChatEventStreamResponse(
+                    stream_embed_text_chat_turn(
+                        text_session,
+                        session_token=session_token,
+                        startup_organization_id=embed_token.organization_id,
+                    ),
+                    headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+                )
+                if origin:
+                    _allow_embed_origin(response, origin)
+                return response
+            chat_session = build_public_chat_session_response(text_session)
 
     # Prepare configuration
     config = {
         "workflow_id": embed_token.workflow_id,
         "workflow_run_id": workflow_run.id,
-        **(embed_token.settings or {}),
+        **settings,
     }
 
     return InitEmbedResponse(
@@ -517,13 +532,40 @@ async def get_embed_config(token: str, request: Request, response: Response):
     if not validate_embed_origin(origin, embed_token.allowed_domains or []):
         raise HTTPException(status_code=403, detail=f"Domain not allowed: {origin}")
 
+    if embed_token.expires_at and embed_token.expires_at <= datetime.now(UTC):
+        raise HTTPException(status_code=403, detail="Embed token has expired")
+    await require_embed_creator(embed_token)
+
     # Set CORS header explicitly; the global CORSMiddleware covers only
     # first-party origins; this endpoint is fetched by external embed sites.
     if origin:
         _allow_embed_origin(response, origin)
 
     # Extract settings with defaults
-    settings = embed_token.settings or {}
+    share_preview = None
+    if embed_token.kind == EmbedTokenKind.SHARE.value:
+        if legacy_limit_reached(embed_token):
+            raise HTTPException(403, "Link unavailable")
+        if not await db_client.has_published_workflow(
+            embed_token.workflow_id, embed_token.organization_id
+        ):
+            raise HTTPException(403, "Agent unavailable")
+        # Old labels and card titles can contain the private workflow name.
+        # Never infer public copy from them, including on existing links.
+        response.headers["Cache-Control"] = "private, no-store"
+        saved = embed_token.settings or {}
+        share_preview = SharePreview(
+            display_name=saved.get("display_name") or "AI voice agent",
+            description=saved.get("description") or "",
+            logo_data_url=await logo_data_url(
+                embed_token.organization_id,
+                embed_token.workflow_id,
+                saved.get("logo_id"),
+            ),
+        )
+        settings = {"embedMode": "headless"}
+    else:
+        settings = embed_token.settings or {}
 
     return EmbedConfigResponse(
         workflow_id=embed_token.workflow_id,
@@ -537,6 +579,7 @@ async def get_embed_config(token: str, request: Request, response: Response):
         auto_start=settings.get("autoStart", False),
         turn_enabled=_turn_credentials_available(),
         force_turn_relay=FORCE_TURN_RELAY,
+        share_preview=share_preview,
     )
 
 

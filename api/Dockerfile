@@ -1,8 +1,11 @@
-# syntax=docker/dockerfile:1
 # Multi-stage Dockerfile
 # Stage 1: Builder - Install Python dependencies into a venv via uv
 # (mirrors .devcontainer/Dockerfile's venv-builder stage).
-FROM python:3.13-slim AS builder
+FROM scratch AS dograh_edition
+COPY config/community/api /api
+COPY ui/src/ee /ui/ee
+
+FROM python:3.13-slim@sha256:9d2e5553305c7c7b0097999bb17187c69b921ccd6bc9d40e4bb5ebe652c00285 AS builder
 
 WORKDIR /app
 
@@ -13,7 +16,7 @@ RUN apt-get update && apt-get install -y \
     && rm -rf /var/lib/apt/lists/*
 
 # uv (https://github.com/astral-sh/uv) for ~5-10x faster installs than pip.
-COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
+COPY --from=ghcr.io/astral-sh/uv@sha256:61d393e44e249f2e4b526b6c7ddcecce245946826e608e11c93ad4f5bba55b21 /uv /uvx /usr/local/bin/
 
 # Build the venv at the path it will live at in the final image, so shebangs
 # and console-scripts inside the venv reference the correct runtime location
@@ -34,7 +37,7 @@ RUN python -c "import tiktoken; tiktoken.get_encoding('cl100k_base')"
 # Avoid the upstream webrtc extra, which also installs OpenCV for video.
 RUN --mount=type=bind,source=pipecat,target=/tmp/pipecat,rw \
     --mount=type=cache,target=/root/.cache/uv \
-    uv pip install '/tmp/pipecat[cartesia,deepgram,openai,elevenlabs,groq,google,azure,sarvam,soundfile,silero,speechmatics,openrouter,camb,mcp,inworld,smallest,aws-nova-sonic]'
+    uv pip install '/tmp/pipecat[cartesia,deepgram,openai,elevenlabs,groq,google,azure,sarvam,soundfile,silero,webrtc,speechmatics,openrouter,camb,mcp,inworld,smallest,aws-nova-sonic]'
 
 # Strip cache files, test/example dirs, and type stubs from the venv
 RUN uv pip uninstall pip setuptools || true
@@ -46,7 +49,7 @@ RUN find /opt/venv -type f -name '*.pyc' -delete && \
 
 # Stage 2: Node deps for ts_validator (built with full node:22-slim, only
 # node_modules is copied into the runner).
-FROM node:22-slim AS ts-deps
+FROM node:22-slim@sha256:43ac6c60b8f89723f746e8a92ce91abd5017e627ce1ddfe4238355d3a30b772c AS ts-deps
 WORKDIR /ts_validator
 COPY api/mcp_server/ts_validator/package*.json ./
 RUN npm ci --omit=dev && npm cache clean --force
@@ -56,7 +59,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends binutils \
 
 # Build an audio-only FFmpeg; compilers and source never enter the runner.
 # Source archive is pinned by SHA256; both runtime architectures use the same source.
-FROM debian:trixie-slim AS ffmpeg-static
+FROM debian:trixie-slim@sha256:a99cfc517144bc59b1978475ec53b46ecabec7e43635402ee5b77cc54cd1b20a AS ffmpeg-static
 ARG FFMPEG_VERSION=8.0.2
 ARG FFMPEG_SHA256=5d16962332603c427b3d0887fc12b9166d6ee2cb1108b1865dd2d5eb06a09505
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -83,14 +86,14 @@ RUN set -eu; \
     mkdir -p /out/licenses; cp COPYING.LGPLv2.1 COPYING.LGPLv3 LICENSE.md /out/licenses/
 
 # Prepare application files without tests or developer artifacts in the image.
-FROM python:3.13-slim AS source
+FROM python:3.13-slim@sha256:9d2e5553305c7c7b0097999bb17187c69b921ccd6bc9d40e4bb5ebe652c00285 AS source
 WORKDIR /source
 COPY api ./api
 RUN find api -type d \( -name tests -o -name __pycache__ -o -name .pytest_cache \) -prune -exec rm -rf {} + \
  && rm -rf api/load_tests api/conftest.py api/pytest.ini api/requirements.dev.txt
 
 # Stage 4: Runtime - Minimal image with only runtime dependencies
-FROM python:3.13-slim AS runner
+FROM python:3.13-slim@sha256:9d2e5553305c7c7b0097999bb17187c69b921ccd6bc9d40e4bb5ebe652c00285 AS runner
 
 WORKDIR /app
 
@@ -107,8 +110,8 @@ COPY --from=ffmpeg-static /out/bin/ffmpeg /usr/local/bin/ffmpeg
 COPY --from=ffmpeg-static /out/bin/ffprobe /usr/local/bin/ffprobe
 COPY --from=ffmpeg-static /out/licenses /usr/share/licenses/ffmpeg
 
-# Node.js 22 binary only (ts_validator subprocess needs node >=22.6 for
-# native TypeScript stripping; see api/mcp_server/ts_bridge.py). python:3.13-slim
+# Node.js 22 binary only (ts_validator subprocess needs node >=22.18 to run
+# TypeScript files directly; see api/mcp_server/ts_bridge.py). python:3.13-slim
 # already provides libstdc++6, libgcc-s1, and ca-certificates that node needs.
 COPY --from=ts-deps /ts_validator/node-runtime /usr/local/bin/node
 
@@ -128,6 +131,7 @@ ENV PYTHONUNBUFFERED=1
 # Copy application code (chown at copy-time avoids a duplicate /app layer
 # from a later `RUN chown -R`, which would double the on-disk size of /app).
 COPY --from=source --chown=dograh:dograh /source/api ./api
+COPY --from=dograh_edition --chown=dograh:dograh /api/ ./api/
 
 # Entrypoint scripts.
 #   start_services_docker.sh — single-container (docker-compose) entrypoint
@@ -184,6 +188,10 @@ COPY api/load_tests ./api/load_tests
 COPY api/conftest.py api/pytest.ini ./api/
 COPY sdk/python/src ./sdk/python/src
 COPY sdk/typescript ./sdk/typescript
+COPY scripts/dev.py ./scripts/dev.py
+COPY .devcontainer/Dockerfile ./.devcontainer/Dockerfile
+COPY scripts/setup_requirements.sh ./scripts/setup_requirements.sh
+COPY scripts/setup_requirements.ps1 ./scripts/setup_requirements.ps1
 COPY pipecat/src/pipecat/tests /opt/venv/lib/python3.13/site-packages/pipecat/tests
 USER dograh
 

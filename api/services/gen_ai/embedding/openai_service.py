@@ -12,6 +12,7 @@ from loguru import logger
 from openai import AsyncOpenAI
 
 from api.db.db_client import DBClient
+from api.services.configuration.model_destinations import model_http_options
 from api.utils.url_security import validate_user_configured_service_url
 
 from .base import BaseEmbeddingService
@@ -63,6 +64,7 @@ class OpenAIEmbeddingService(BaseEmbeddingService):
                     field_name="base_url",
                 )
                 client_kwargs["base_url"] = base_url
+                client_kwargs.update(model_http_options(base_url))
             if default_headers:
                 client_kwargs["default_headers"] = default_headers
             if http_client is not None:
@@ -75,6 +77,10 @@ class OpenAIEmbeddingService(BaseEmbeddingService):
                 "OpenAI embedding service initialized without API key. "
                 "Operations will fail until API key is configured in Model Configurations."
             )
+
+    async def close(self) -> None:
+        if self.client is not None:
+            await self.client.close()
 
     def get_model_id(self) -> str:
         """Return the model identifier."""

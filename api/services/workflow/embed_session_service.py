@@ -4,9 +4,12 @@ from datetime import UTC, datetime
 from urllib.parse import urlsplit
 
 from loguru import logger
+from starlette.requests import HTTPConnection
 
 from api.db import db_client
 from api.db.models import EmbedSessionModel, EmbedTokenModel
+from api.services.authz.context import ensure_creator_permission
+from api.services.authz.permissions import Perm
 from api.services.quota_service import QuotaCheckResult, authorize_workflow_run_start
 
 
@@ -32,6 +35,11 @@ class EmbedTokenInactiveError(EmbedSessionValidationError):
 
 class EmbedOriginNotAllowedError(EmbedSessionValidationError):
     """Raised when the request origin is outside the token allowlist."""
+
+
+def get_request_origin(request: HTTPConnection) -> str:
+    """Use the same origin for HTTP, WebSocket handshake and offer checks."""
+    return request.headers.get("origin") or request.headers.get("referer", "")
 
 
 def validate_embed_origin(origin: str, allowed_domains: list) -> bool:
@@ -102,7 +110,7 @@ async def resolve_embed_session(
     if not embed_session:
         raise EmbedSessionNotFoundError("Invalid session token")
 
-    if embed_session.expires_at and embed_session.expires_at < datetime.now(UTC):
+    if embed_session.expires_at and embed_session.expires_at <= datetime.now(UTC):
         raise EmbedSessionExpiredError("Session expired")
 
     embed_token = await db_client.get_embed_token_by_id(embed_session.embed_token_id)
@@ -112,13 +120,23 @@ async def resolve_embed_session(
     if not embed_token.is_active:
         raise EmbedTokenInactiveError("Embed token is inactive")
 
+    if embed_token.expires_at and embed_token.expires_at <= datetime.now(UTC):
+        raise EmbedTokenInactiveError("Embed token has expired")
+
     if not validate_embed_origin(origin, embed_token.allowed_domains or []):
         logger.warning(
             f"Domain validation failed: {origin} not in {embed_token.allowed_domains}"
         )
         raise EmbedOriginNotAllowedError(f"Domain not allowed: {origin}")
 
+    await require_embed_creator(embed_token)
     return embed_session, embed_token
+
+
+async def require_embed_creator(embed_token: EmbedTokenModel) -> None:
+    await ensure_creator_permission(
+        embed_token.created_by, embed_token.organization_id, Perm.CALLS_CREATE
+    )
 
 
 async def authorize_embed_workflow_run_start(

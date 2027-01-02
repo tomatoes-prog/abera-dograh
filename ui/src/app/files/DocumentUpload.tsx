@@ -15,6 +15,7 @@ import { Progress } from '@/components/ui/progress';
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { useCopy } from "@/i18n/LocaleProvider";
 import { detailFromError } from '@/lib/apiError';
+import { MAX_UPLOAD_BYTES, uploadToStorage } from '@/lib/directUpload';
 import logger from '@/lib/logger';
 
 import ExternalProcessingNotice from './ExternalProcessingNotice';
@@ -24,7 +25,6 @@ interface DocumentUploadProps {
   onUploadSuccess: () => void;
 }
 
-const MAX_FILE_SIZE = 5 * 1024 * 1024; // 5MB
 const ACCEPTED_FILE_TYPES = ['.pdf', '.docx', '.doc', '.txt', '.json', '.md'];
 
 export default function DocumentUpload({ onUploadSuccess }: DocumentUploadProps) {
@@ -43,7 +43,7 @@ export default function DocumentUpload({ onUploadSuccess }: DocumentUploadProps)
       return false;
     }
 
-    if (file.size > MAX_FILE_SIZE) {
+    if (file.size > MAX_UPLOAD_BYTES.document) {
       toast.error(copy("File size must be less than 5MB"));
       return false;
     }
@@ -76,7 +76,7 @@ export default function DocumentUpload({ onUploadSuccess }: DocumentUploadProps)
     setUploadProgress(0);
 
     try {
-      logger.info('Requesting presigned upload URL for:', selectedFile.name);
+      logger.info('Requesting upload form for:', selectedFile.name);
       const uploadUrlResponse = await getUploadUrlApiV1KnowledgeBaseUploadUrlPost({
         body: {
           filename: selectedFile.name,
@@ -96,17 +96,9 @@ export default function DocumentUpload({ onUploadSuccess }: DocumentUploadProps)
       const uploadData: DocumentUploadResponseSchema = uploadUrlResponse.data;
       setUploadProgress(25);
 
-      const uploadResponse = await fetch(uploadData.upload_url, {
-        method: 'PUT',
-        body: selectedFile,
-        headers: {
-          'Content-Type': selectedFile.type || 'application/octet-stream',
-        },
-      });
-
-      if (!uploadResponse.ok) {
+      await uploadToStorage(uploadData, selectedFile).catch(() => {
         throw new Error(copy('Failed to upload file to storage'));
-      }
+      });
 
       setUploadProgress(75);
 

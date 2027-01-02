@@ -2,6 +2,7 @@
 
 import { Zap } from 'lucide-react';
 
+import { PageLayout } from '@/components/layout/PageLayout';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { useCopy } from "@/i18n/LocaleProvider";
 
@@ -9,11 +10,7 @@ import { useCopy } from "@/i18n/LocaleProvider";
 export default function AutomationPage() {
     const copy = useCopy();
     return (
-        <div className="container mx-auto p-6 space-y-6">
-            <div>
-                <h1 className="text-3xl font-bold mb-2">{copy("Automation")}</h1>
-                <p>{copy("Automate your workflows and processes")}</p>
-            </div>
+        <PageLayout title={copy("Automation")} description={copy("Automate your workflows and processes")}>
 
             <Card>
                 <CardHeader>
@@ -29,6 +26,6 @@ export default function AutomationPage() {
                     </div>
                 </CardContent>
             </Card>
-        </div>
+        </PageLayout>
     );
 }

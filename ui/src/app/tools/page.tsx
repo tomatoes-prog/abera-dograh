@@ -1,8 +1,8 @@
 "use client";
 
-import { ExternalLink, Plus, RotateCcw, Search, Trash2 } from "lucide-react";
+import { ExternalLink, Loader2, Plus, RotateCcw, Search, Trash2 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useTransition } from "react";
 
 import {
     createToolApiV1ToolsPost,
@@ -12,16 +12,10 @@ import {
     unarchiveToolApiV1ToolsToolUuidUnarchivePost,
 } from "@/client/sdk.gen";
 import type { CreateToolRequest, ToolResponse } from "@/client/types.gen";
-import { CredentialSelector } from "@/components/http";
+import { CredentialSelector, validateUrl } from "@/components/http";
+import { PageLayout, PageSection } from "@/components/layout/PageLayout";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-    Card,
-    CardContent,
-    CardDescription,
-    CardHeader,
-    CardTitle,
-} from "@/components/ui/card";
 import {
     Dialog,
     DialogContent,
@@ -45,6 +39,7 @@ import { detailFromError } from "@/lib/apiError";
 import { useAuth } from "@/lib/auth";
 
 import {
+    createHttpApiDefinition,
     createMcpDefinition,
     createToolDefinition,
     createTransferAgentDefinition,
@@ -70,10 +65,13 @@ export default function ToolsPage() {
     const [newToolDescription, setNewToolDescription] = useState("");
     const [newToolCategory, setNewToolCategory] = useState<ToolCategory>("http_api");
     const [isCreating, setIsCreating] = useState(false);
+    const [isOpening, startOpening] = useTransition();
+    const pending = isCreating || isOpening;
     const [error, setError] = useState<string | null>(null);
     const [createError, setCreateError] = useState<string | null>(null);
 
-    // MCP-specific create dialog state
+    const [httpUrl, setHttpUrl] = useState("");
+
     // A transfer tool is defined by where it sends the caller, so the
     // destination is collected up front rather than defaulted to nothing.
     const [newTransferAgentWorkflowId, setNewTransferAgentWorkflowId] = useState("");
@@ -150,10 +148,31 @@ export default function ToolsPage() {
         }
     }, [isCreateDialogOpen, newToolCategory, fetchAgentOptions]);
 
+    const handleCreateDialogChange = (open: boolean) => {
+        setIsCreateDialogOpen(open);
+        setCreateError(null);
+        if (!open) {
+            setHttpUrl("");
+            setMcpUrl("");
+            setMcpCredentialUuid("");
+            setMcpToolsFilter("");
+        }
+    };
+
     const handleCreateTool = async () => {
+        if (pending) return;
+
         if (!newToolName.trim()) {
             setCreateError("Please enter a name for the tool");
             return;
+        }
+
+        if (newToolCategory === "http_api") {
+            const validation = validateUrl(httpUrl);
+            if (!validation.valid) {
+                setCreateError(validation.error || "Invalid URL");
+                return;
+            }
         }
 
         if (newToolCategory === "transfer_agent" && !newTransferAgentWorkflowId) {
@@ -179,7 +198,9 @@ export default function ToolsPage() {
             const categoryConfig = getCategoryConfig(newToolCategory);
 
             let definition: ToolDefinition;
-            if (newToolCategory === "mcp") {
+            if (newToolCategory === "http_api") {
+                definition = createHttpApiDefinition(httpUrl);
+            } else if (newToolCategory === "mcp") {
                 definition = createMcpDefinition(mcpUrl, mcpCredentialUuid, mcpToolsFilter);
             } else if (newToolCategory === "transfer_agent") {
                 definition = createTransferAgentDefinition({
@@ -205,23 +226,21 @@ export default function ToolsPage() {
                 },
             });
 
-            if (response.error) {
+            if (response.error || !response.data?.tool_uuid) {
                 setCreateError(copy(detailFromError(response.error, copy("Failed to create tool"))));
                 return;
             }
 
-            if (response.data) {
-                setIsCreateDialogOpen(false);
+            const toolUuid = response.data.tool_uuid;
+            // Keep the dialog visible until the editor navigation commits.
+            startOpening(() => {
+                router.push(`/tools/${toolUuid}`);
+                handleCreateDialogChange(false);
                 setNewToolName("");
                 setNewToolDescription("");
                 setNewToolCategory("http_api");
                 setNewTransferAgentWorkflowId("");
-                setMcpUrl("");
-                setMcpCredentialUuid("");
-                setMcpToolsFilter("");
-                // Navigate to the new tool's detail page
-                router.push(`/tools/${response.data.tool_uuid}`);
-            }
+            });
         } catch (err: unknown) {
             let errorMessage = "Failed to create tool";
             if (err && typeof err === "object") {
@@ -335,219 +354,205 @@ export default function ToolsPage() {
 
     if (loading || !user) {
         return (
-            <div className="min-h-screen flex items-center justify-center">
+            <PageLayout title={copy("Tools")}>
                 <div className="space-y-4">
                     <Skeleton className="h-12 w-64" />
-                    <Skeleton className="h-64 w-96" />
+                    <Skeleton className="h-64 w-full" />
                 </div>
-            </div>
+            </PageLayout>
         );
     }
 
     return (
-        <div className="min-h-screen">
-            <div className="container mx-auto px-4 py-8">
-                <div className="max-w-6xl mx-auto">
-                    <div className="mb-8">
-                        <h1 className="text-3xl font-bold mb-2">{copy("Tools")}</h1>
-                        <p className="text-muted-foreground">{copy("Manage reusable tools that can be used across your workflows.")}{" "}
-                            <a href="https://docs.dograh.com/voice-agent/tools/introduction" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 underline">{copy("Learn more ")}<ExternalLink className="h-3 w-3" />
-                            </a>
-                        </p>
+        <>
+            <PageLayout title={copy("Tools")} description={<>{copy("Manage reusable tools that can be used across your workflows.")}{" "}
+                <a href="https://docs.dograh.com/voice-agent/tools/introduction" target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-0.5 underline">
+                    {copy("Learn more ")}<ExternalLink className="h-3 w-3" />
+                </a></>}>
+
+                {error && (
+                    <div className="mb-4 p-4 bg-destructive/10 border border-destructive/20 rounded-lg text-destructive">
+                        {error}
                     </div>
+                )}
 
-                    {error && (
-                        <div className="mb-4 p-4 bg-destructive/10 border border-destructive/20 rounded-lg text-destructive">
-                            {error}
-                        </div>
-                    )}
-
-                    <Card className="mb-6">
-                        <CardHeader>
-                            <div className="flex justify-between items-center">
-                                <div>
-                                    <CardTitle>{copy("Your Tools")}</CardTitle>
-                                    <CardDescription>{copy("Create and manage tools for your organization")}</CardDescription>
+                <PageSection title={copy("Your Tools")}
+                    description={copy("Create and manage tools for your organization")}
+                    actions={<Button onClick={() => setIsCreateDialogOpen(true)}>
+                        <Plus className="w-4 h-4 mr-2" />
+                        {copy("Create Tool")}
+                    </Button>}
+                    toolbar={<div className="relative">
+                        <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
+                        <Input
+                            placeholder={copy("Search tools...")}
+                            value={searchQuery}
+                            onChange={(e) => setSearchQuery(e.target.value)}
+                            className="pl-10"
+                        />
+                    </div>}>
+                    {isLoading ? (
+                        <div className="space-y-4">
+                            {[1, 2, 3].map((i) => (
+                                <div
+                                    key={i}
+                                    className="flex items-center justify-between p-4 border rounded-lg"
+                                >
+                                    <div className="space-y-2">
+                                        <Skeleton className="h-4 w-32" />
+                                        <Skeleton className="h-3 w-48" />
+                                    </div>
+                                    <Skeleton className="h-8 w-20" />
                                 </div>
+                            ))}
+                        </div>
+                    ) : activeTools.length === 0 && archivedTools.length === 0 ? (
+                        <div className="text-center py-12">
+                            {renderToolIcon("http_api", "w-12 h-12 text-muted-foreground mx-auto mb-4")}
+                            <p className="text-muted-foreground mb-4">
+                                {searchQuery
+                                    ? copy("No tools match your search")
+                                    : copy("No tools found")}
+                            </p>
+                            {!searchQuery && (
                                 <Button onClick={() => setIsCreateDialogOpen(true)}>
-                                    <Plus className="w-4 h-4 mr-2" />{copy("Create Tool")}</Button>
-                            </div>
-                        </CardHeader>
-                        <CardContent>
-                            {/* Search */}
-                            <div className="relative mb-4">
-                                <Search className="absolute left-3 top-1/2 transform -translate-y-1/2 h-4 w-4 text-muted-foreground" />
-                                <Input
-                                    placeholder={copy("Search tools...")}
-                                    value={searchQuery}
-                                    onChange={(e) => setSearchQuery(e.target.value)}
-                                    className="pl-10"
-                                />
-                            </div>
-
-                            {isLoading ? (
+                                    {copy("Create Your First Tool")}
+                                </Button>
+                            )}
+                        </div>
+                    ) : (
+                        <>
+                            {/* Active Tools */}
+                            {activeTools.length > 0 ? (
                                 <div className="space-y-4">
-                                    {[1, 2, 3].map((i) => (
+                                    {activeTools.map((tool) => (
                                         <div
-                                            key={i}
-                                            className="flex items-center justify-between p-4 border rounded-lg"
+                                            key={tool.tool_uuid}
+                                            className="flex items-center justify-between gap-3 p-4 border rounded-lg hover:bg-muted/50 cursor-pointer transition-colors"
+                                            onClick={() =>
+                                                router.push(`/tools/${tool.tool_uuid}`)
+                                            }
                                         >
-                                            <div className="space-y-2">
-                                                <Skeleton className="h-4 w-32" />
-                                                <Skeleton className="h-3 w-48" />
+                                            <div className="flex min-w-0 flex-1 items-center gap-4">
+                                                <div
+                                                    className="w-10 h-10 shrink-0 rounded-lg flex items-center justify-center"
+                                                    style={{
+                                                        backgroundColor:
+                                                            tool.icon_color || getCategoryConfig(tool.category as ToolCategory)?.iconColor || "#3B82F6",
+                                                    }}
+                                                >
+                                                    {renderToolIcon(tool.category)}
+                                                </div>
+                                                <div className="min-w-0">
+                                                    <div className="flex flex-wrap items-center gap-2">
+                                                        <span className="break-words font-medium">
+                                                            {tool.name}
+                                                        </span>
+                                                        {getCategoryBadge(tool.category)}
+                                                    </div>
+                                                    {tool.description && (
+                                                        <p className="break-words text-sm text-muted-foreground mt-1">
+                                                            {tool.description}
+                                                        </p>
+                                                    )}
+                                                </div>
                                             </div>
-                                            <Skeleton className="h-8 w-20" />
+                                            <Button
+                                                variant="ghost"
+                                                size="sm"
+                                                onClick={(e) =>
+                                                    handleDeleteTool(tool.tool_uuid, e)
+                                                }
+                                                className="text-destructive hover:text-destructive/90"
+                                            >
+                                                <Trash2 className="w-4 h-4" />
+                                            </Button>
                                         </div>
                                     ))}
                                 </div>
-                            ) : activeTools.length === 0 && archivedTools.length === 0 ? (
-                                <div className="text-center py-12">
-                                    {renderToolIcon("http_api", "w-12 h-12 text-muted-foreground mx-auto mb-4")}
+                            ) : !searchQuery ? (
+                                <div className="text-center py-8">
                                     <p className="text-muted-foreground mb-4">
-                                        {searchQuery
-                                            ? copy("No tools match your search")
-                                            : copy("No tools found")}
+                                        {copy("No active tools")}
                                     </p>
-                                    {!searchQuery && (
-                                        <Button onClick={() => setIsCreateDialogOpen(true)}>{copy("Create Your First Tool")}</Button>
-                                    )}
+                                    <Button onClick={() => setIsCreateDialogOpen(true)}>
+                                        {copy("Create Your First Tool")}
+                                    </Button>
                                 </div>
-                            ) : (
-                                <>
-                                    {/* Active Tools */}
-                                    {activeTools.length > 0 ? (
-                                        <div className="space-y-4">
-                                            {activeTools.map((tool) => (
-                                                <div
-                                                    key={tool.tool_uuid}
-                                                    className="flex items-center justify-between p-4 border rounded-lg hover:bg-muted/50 cursor-pointer transition-colors"
-                                                    onClick={() =>
-                                                        router.push(`/tools/${tool.tool_uuid}`)
-                                                    }
-                                                >
-                                                    <div className="flex items-center gap-4">
-                                                        <div
-                                                            className="w-10 h-10 shrink-0 rounded-lg flex items-center justify-center"
-                                                            style={{
-                                                                backgroundColor:
-                                                                    tool.icon_color || getCategoryConfig(tool.category as ToolCategory)?.iconColor || "#3B82F6",
-                                                            }}
-                                                        >
-                                                            {renderToolIcon(tool.category)}
-                                                        </div>
-                                                        <div>
-                                                            <div className="flex items-center gap-2">
-                                                                <span className="font-medium">
-                                                                    {tool.name}
-                                                                </span>
-                                                                {getCategoryBadge(tool.category)}
-                                                            </div>
-                                                            {tool.description && (
-                                                                <p className="text-sm text-muted-foreground mt-1">
-                                                                    {tool.description}
-                                                                </p>
-                                                            )}
-                                                        </div>
-                                                    </div>
-                                                    <Button
-                                                        variant="ghost"
-                                                        size="sm"
-                                                        onClick={(e) =>
-                                                            handleDeleteTool(tool.tool_uuid, e)
-                                                        }
-                                                        className="text-destructive hover:text-destructive/90"
-                                                    >
-                                                        <Trash2 className="w-4 h-4" />
-                                                    </Button>
-                                                </div>
-                                            ))}
-                                        </div>
-                                    ) : !searchQuery ? (
-                                        <div className="text-center py-8">
-                                            <p className="text-muted-foreground mb-4">{copy("No active tools")}</p>
-                                            <Button onClick={() => setIsCreateDialogOpen(true)}>{copy("Create Your First Tool")}</Button>
-                                        </div>
-                                    ) : null}
+                            ) : null}
 
-                                    {/* Archived Tools */}
-                                    {archivedTools.length > 0 && (
-                                        <div className="mt-8">
-                                            <h3 className="text-lg font-semibold text-muted-foreground mb-4">{copy("Archived Tools")}</h3>
-                                            <div className="space-y-4">
-                                                {archivedTools.map((tool) => (
+                            {/* Archived Tools */}
+                            {archivedTools.length > 0 && (
+                                <div className="mt-8">
+                                    <h3 className="text-lg font-semibold text-muted-foreground mb-4">
+                                        {copy("Archived Tools")}
+                                    </h3>
+                                    <div className="space-y-4">
+                                        {archivedTools.map((tool) => (
+                                            <div
+                                                key={tool.tool_uuid}
+                                                className="flex items-center justify-between gap-3 p-4 border rounded-lg hover:bg-muted/50 cursor-pointer transition-colors opacity-60"
+                                                onClick={() =>
+                                                    router.push(`/tools/${tool.tool_uuid}`)
+                                                }
+                                            >
+                                                <div className="flex min-w-0 flex-1 items-center gap-4">
                                                     <div
-                                                        key={tool.tool_uuid}
-                                                        className="flex items-center justify-between p-4 border rounded-lg hover:bg-muted/50 cursor-pointer transition-colors opacity-60"
-                                                        onClick={() =>
-                                                            router.push(`/tools/${tool.tool_uuid}`)
-                                                        }
+                                                        className="w-10 h-10 shrink-0 rounded-lg flex items-center justify-center"
+                                                        style={{
+                                                            backgroundColor:
+                                                                tool.icon_color || getCategoryConfig(tool.category as ToolCategory)?.iconColor || "#3B82F6",
+                                                        }}
                                                     >
-                                                        <div className="flex items-center gap-4">
-                                                            <div
-                                                                className="w-10 h-10 shrink-0 rounded-lg flex items-center justify-center"
-                                                                style={{
-                                                                    backgroundColor:
-                                                                        tool.icon_color || getCategoryConfig(tool.category as ToolCategory)?.iconColor || "#3B82F6",
-                                                                }}
-                                                            >
-                                                                {renderToolIcon(tool.category)}
-                                                            </div>
-                                                            <div>
-                                                                <div className="flex items-center gap-2">
-                                                                    <span className="font-medium">
-                                                                        {tool.name}
-                                                                    </span>
-                                                                    {getCategoryBadge(tool.category)}
-                                                                    {getStatusBadge(tool.status)}
-                                                                </div>
-                                                                {tool.description && (
-                                                                    <p className="text-sm text-muted-foreground mt-1">
-                                                                        {tool.description}
-                                                                    </p>
-                                                                )}
-                                                            </div>
-                                                        </div>
-                                                        <Button
-                                                            variant="ghost"
-                                                            size="sm"
-                                                            onClick={(e) =>
-                                                                handleUnarchiveTool(tool.tool_uuid, e)
-                                                            }
-                                                            className="text-primary hover:text-primary/90"
-                                                            title={copy("Restore tool")}
-                                                        >
-                                                            <RotateCcw className="w-4 h-4" />
-                                                        </Button>
+                                                        {renderToolIcon(tool.category)}
                                                     </div>
-                                                ))}
+                                                    <div className="min-w-0">
+                                                        <div className="flex flex-wrap items-center gap-2">
+                                                            <span className="break-words font-medium">
+                                                                {tool.name}
+                                                            </span>
+                                                            {getCategoryBadge(tool.category)}
+                                                            {getStatusBadge(tool.status)}
+                                                        </div>
+                                                        {tool.description && (
+                                                            <p className="break-words text-sm text-muted-foreground mt-1">
+                                                                {tool.description}
+                                                            </p>
+                                                        )}
+                                                    </div>
+                                                </div>
+                                                <Button
+                                                    variant="ghost"
+                                                    size="sm"
+                                                    onClick={(e) =>
+                                                        handleUnarchiveTool(tool.tool_uuid, e)
+                                                    }
+                                                    className="text-primary hover:text-primary/90"
+                                                    title={copy("Restore tool")}
+                                                >
+                                                    <RotateCcw className="w-4 h-4" />
+                                                </Button>
                                             </div>
-                                        </div>
-                                    )}
-                                </>
+                                        ))}
+                                    </div>
+                                </div>
                             )}
-                        </CardContent>
-                    </Card>
-                </div>
-            </div>
+                        </>
+                    )}
+                </PageSection>
+            </PageLayout>
 
             {/* Create Tool Dialog */}
-            <Dialog open={isCreateDialogOpen} onOpenChange={(open) => {
-                setIsCreateDialogOpen(open);
-                if (open) {
-                    setCreateError(null);
-                } else {
-                    // Reset MCP fields when dialog is closed without creating
-                    setMcpUrl("");
-                    setMcpCredentialUuid("");
-                    setMcpToolsFilter("");
-                }
-            }}>
-                <DialogContent>
+            <Dialog open={isCreateDialogOpen} onOpenChange={pending ? undefined : handleCreateDialogChange}>
+                <DialogContent
+                    data-pending={pending}
+                    className="max-h-[90dvh] overflow-y-auto data-[pending=true]:[&>button]:hidden"
+                >
                     <DialogHeader>
                         <DialogTitle>{copy("Create New Tool")}</DialogTitle>
                         <DialogDescription>{copy("Create a new tool that can be used in your workflows.")}</DialogDescription>
                     </DialogHeader>
-                    <div className="grid gap-4 py-4">
+                    <fieldset disabled={pending} className="grid min-w-0 gap-4 py-4">
                         <div className="grid gap-2">
                             <Label>{copy("Tool Type")}</Label>
                             <Select
@@ -592,6 +597,22 @@ export default function ToolsPage() {
                                 placeholder={copy("e.g., Book Appointment, Check Inventory")}
                             />
                         </div>
+                        {newToolCategory === "http_api" && (
+                            <div className="grid gap-2">
+                                <Label htmlFor="http-url">{copy("API URL")}</Label>
+                                <Input
+                                    id="http-url"
+                                    inputMode="url"
+                                    required
+                                    value={httpUrl}
+                                    onChange={(e) => {
+                                        setHttpUrl(e.target.value);
+                                        setCreateError(null);
+                                    }}
+                                    placeholder="https://api.example.com/orders"
+                                />
+                            </div>
+                        )}
                         <div className="grid gap-2">
                             <Label htmlFor="description">{copy("Description (Optional)")}</Label>
                             <Label className="text-xs text-muted-foreground">{copy("Provide a description which makes it easy for LLM to understand what this tool does")}</Label>
@@ -665,23 +686,25 @@ export default function ToolsPage() {
                                 </div>
                             </>
                         )}
-                    </div>
+                    </fieldset>
                     {createError && (
-                        <div className="p-3 bg-destructive/10 border border-destructive/20 rounded-lg text-destructive text-sm">
+                        <div role="alert" className="p-3 bg-destructive/10 border border-destructive/20 rounded-lg text-destructive text-sm">
                             {createError}
                         </div>
                     )}
                     <DialogFooter>
                         <Button
                             variant="outline"
-                            onClick={() => setIsCreateDialogOpen(false)}
+                            disabled={pending}
+                            onClick={() => handleCreateDialogChange(false)}
                         >{copy("Cancel")}</Button>
-                        <Button onClick={handleCreateTool} disabled={isCreating}>
-                            {isCreating ? copy("Creating...") : copy("Create Tool")}
+                        <Button onClick={handleCreateTool} disabled={pending} aria-live="polite">
+                            {pending && <Loader2 className="animate-spin" aria-hidden />}
+                            {isCreating ? copy("Creating tool…") : isOpening ? copy("Opening editor…") : copy("Create Tool")}
                         </Button>
                     </DialogFooter>
                 </DialogContent>
             </Dialog>
-        </div>
+        </>
     );
 }

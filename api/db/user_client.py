@@ -1,7 +1,8 @@
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.future import select
 
@@ -78,6 +79,32 @@ class UserClient(BaseDBClient):
             row = await self._get_user_configuration_row(session, user_id, key)
             return row.configuration if row else None
 
+    async def merge_user_configuration_value(
+        self, user_id: int, key: str, merge: Callable[[dict], dict]
+    ) -> dict:
+        """Serialize read/modify/write, including when two tabs create the first row."""
+        async with self.async_session() as session:
+            await session.execute(
+                insert(UserConfigurationModel)
+                .values(user_id=user_id, key=key, configuration={})
+                .on_conflict_do_nothing(constraint="_user_configuration_key_uc")
+            )
+            row = (
+                await session.scalars(
+                    select(UserConfigurationModel)
+                    .where(
+                        UserConfigurationModel.user_id == user_id,
+                        UserConfigurationModel.key == key,
+                    )
+                    .execution_options(populate_existing=True)
+                    .with_for_update()
+                )
+            ).one()
+            current = merge(row.configuration)
+            row.configuration = current
+            await session.commit()
+            return current
+
     async def upsert_user_configuration_value(
         self, user_id: int, key: str, value: dict
     ) -> dict:
@@ -105,8 +132,6 @@ class UserClient(BaseDBClient):
     ) -> None:
         """Update the user's selected organization ID."""
         async with self.async_session() as session:
-            from sqlalchemy import update
-
             # Use a direct UPDATE statement to avoid race conditions
             # This is atomic at the database level
             stmt = (
@@ -125,8 +150,6 @@ class UserClient(BaseDBClient):
     async def update_user_email(self, user_id: int, email: str) -> None:
         """Update the user's email address."""
         async with self.async_session() as session:
-            from sqlalchemy import update
-
             stmt = (
                 update(UserModel)
                 .where(UserModel.id == user_id)
@@ -134,6 +157,26 @@ class UserClient(BaseDBClient):
             )
             await session.execute(stmt)
             await session.commit()
+
+    async def change_user_password(
+        self, user_id: int, expected_version: int, password_hash: str
+    ) -> int | None:
+        """Only replace the password that was just verified, even on concurrent changes."""
+        async with self.async_session() as session:
+            version = await session.scalar(
+                update(UserModel)
+                .where(
+                    UserModel.id == user_id,
+                    UserModel.password_version == expected_version,
+                )
+                .values(
+                    password_hash=password_hash,
+                    password_version=UserModel.password_version + 1,
+                )
+                .returning(UserModel.password_version)
+            )
+            await session.commit()
+            return version
 
     async def get_user_by_email(self, email: str) -> UserModel | None:
         """Fetch a user by their email address (case-insensitive).

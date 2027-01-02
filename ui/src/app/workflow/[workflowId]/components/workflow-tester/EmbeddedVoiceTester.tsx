@@ -17,7 +17,7 @@ interface EmbeddedVoiceTesterProps {
     workflowId: number;
     workflowRunId: number;
     initialContextVariables?: Record<string, string>;
-    accessToken: string;
+    getAccessToken: () => Promise<string>;
     onReset: () => void;
     onNodeTransition?: (transition: WorkflowRuntimeNodeTransition) => void;
 }
@@ -26,7 +26,7 @@ export function EmbeddedVoiceTester({
     workflowId,
     workflowRunId,
     initialContextVariables,
-    accessToken,
+    getAccessToken,
     onReset,
     onNodeTransition,
 }: EmbeddedVoiceTesterProps) {
@@ -55,7 +55,7 @@ export function EmbeddedVoiceTester({
     } = useWebSocketRTC({
         workflowId,
         workflowRunId,
-        accessToken,
+        getAccessToken,
         initialContextVariables,
         onNodeTransition,
     });
@@ -213,7 +213,7 @@ export function EmbeddedVoiceTester({
                 errorCode={apiKeyErrorCode}
                 onNavigateToBilling={() => router.push("/billing")}
                 onNavigateToDevelopers={() => router.push("/api-keys")}
-                onNavigateToModelConfig={() => router.push("/model-configurations")}
+                onNavigateToModelConfig={() => router.push("/provider-connections")}
             />
 
             <WorkflowConfigErrorDialog

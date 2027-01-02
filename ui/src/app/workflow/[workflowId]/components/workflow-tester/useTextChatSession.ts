@@ -13,6 +13,7 @@ import {
 } from "@/client/sdk.gen";
 import { conversationItemsFromTextChatTurns } from "@/components/workflow/conversation/adapters/fromTextChatTurns";
 import { useCopy } from "@/i18n/LocaleProvider";
+import { createUuid } from "@/lib/uuid";
 
 import { applyTextChatStreamEvent, reconcileTextChatSession } from "./textChatStream";
 import {
@@ -189,7 +190,7 @@ export function useTextChatSession({
         const controller = new AbortController();
         activeRequest.current = controller;
         setCreatingSession(true);
-        const requestId = crypto.randomUUID();
+        const requestId = createUuid();
         try {
             await consumeStream(options => streamTextChatSession({
                 ...options,

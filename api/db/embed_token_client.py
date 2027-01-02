@@ -1,81 +1,150 @@
 """Database client for managing embed tokens and sessions."""
 
 import secrets
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import List, Optional
 
 from loguru import logger
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.db.base_client import BaseDBClient
-from api.db.models import EmbedSessionModel, EmbedTokenModel
+from api.db.models import (
+    EmbedSessionModel,
+    EmbedTokenModel,
+    OrganizationModel,
+    WorkflowModel,
+    WorkflowRunModel,
+)
+from api.enums import EmbedTokenKind, WorkflowRunState
+
+
+class EmbedUsageUnavailable(Exception):
+    """The token expired, changed ownership or ran out of uses during setup."""
+
+
+@dataclass(frozen=True)
+class EmbedReservation:
+    token_id: int
+    session_token: str
+    client_ip: str | None
+    user_agent: str
+    origin: str
+    expires_at: datetime
+    # Stored on the run it creates
+    annotations: dict | None = None
+
+
+async def reserve_embed_use(
+    session: AsyncSession,
+    token_id: int,
+    organization_id: int,
+    *,
+    workflow_id: int | None = None,
+    creator_id: int | None = None,
+) -> bool:
+    statement = update(EmbedTokenModel).where(
+        EmbedTokenModel.id == token_id,
+        EmbedTokenModel.organization_id == organization_id,
+        EmbedTokenModel.is_active.is_(True),
+        or_(
+            EmbedTokenModel.expires_at.is_(None),
+            EmbedTokenModel.expires_at > datetime.now(UTC),
+        ),
+        or_(
+            EmbedTokenModel.usage_limit.is_(None),
+            EmbedTokenModel.usage_count < EmbedTokenModel.usage_limit,
+        ),
+    )
+    if workflow_id is not None:
+        statement = statement.where(
+            EmbedTokenModel.workflow_id == workflow_id,
+            EmbedTokenModel.created_by == creator_id,
+        )
+    return (
+        await session.scalar(
+            statement.values(usage_count=EmbedTokenModel.usage_count + 1).returning(
+                EmbedTokenModel.id
+            )
+        )
+        is not None
+    )
 
 
 class EmbedTokenClient(BaseDBClient):
     """Client for managing embed tokens and sessions."""
 
-    async def create_embed_token(
+    @staticmethod
+    async def _lock_embed_workflow(
+        session: AsyncSession, workflow_id: int, organization_id: int
+    ) -> bool:
+        # Lock the parent even on first publish, when there is no token to lock.
+        workflow = await session.scalar(
+            select(WorkflowModel.id)
+            .where(
+                WorkflowModel.id == workflow_id,
+                WorkflowModel.organization_id == organization_id,
+            )
+            .with_for_update()
+        )
+        return workflow is not None
+
+    async def publish_embed_token(
         self,
         workflow_id: int,
         organization_id: int,
         created_by: int,
+        *,
+        authorize_creation: Callable[[], Awaitable[None]],
         allowed_domains: Optional[List[str]] = None,
         settings: Optional[dict] = None,
         usage_limit: Optional[int] = None,
         expires_at: Optional[datetime] = None,
-    ) -> EmbedTokenModel:
-        """Create a new embed token for a workflow.
-
-        Args:
-            workflow_id: ID of the workflow to embed
-            organization_id: ID of the organization
-            created_by: ID of the user creating the token
-            allowed_domains: List of domains allowed to use this token
-            settings: Widget customization settings
-            usage_limit: Optional limit on number of uses
-            expires_at: Optional expiration date
-
-        Returns:
-            Created EmbedTokenModel
-        """
+    ) -> tuple[EmbedTokenModel, bool] | None:
+        """Serialize enable, update and owner rotation with deactivation."""
         async with self.async_session() as session:
-            # Generate a unique token
-            token = f"emb_{secrets.token_urlsafe(32)}"
-
-            # Ensure uniqueness
-            while await self._token_exists(session, token):
-                token = f"emb_{secrets.token_urlsafe(32)}"
-
-            embed_token = EmbedTokenModel(
-                token=token,
-                workflow_id=workflow_id,
-                organization_id=organization_id,
-                created_by=created_by,
-                allowed_domains=allowed_domains,
-                settings=settings or {},
-                usage_limit=usage_limit,
-                expires_at=expires_at,
-                is_active=True,
-                usage_count=0,
-                created_at=datetime.now(UTC),
+            if not await self._lock_embed_workflow(
+                session, workflow_id, organization_id
+            ):
+                return None
+            token = await session.scalar(
+                select(EmbedTokenModel)
+                .where(
+                    EmbedTokenModel.kind == EmbedTokenKind.WIDGET.value,
+                    EmbedTokenModel.workflow_id == workflow_id,
+                    EmbedTokenModel.organization_id == organization_id,
+                )
+                .order_by(
+                    EmbedTokenModel.created_at.desc().nulls_last(),
+                    EmbedTokenModel.id.desc(),
+                )
+                .limit(1)
             )
-
-            session.add(embed_token)
+            # Never transfer a disabled secret or its sessions to another owner.
+            created = token is None or (
+                not token.is_active and token.created_by != created_by
+            )
+            if created:
+                await authorize_creation()
+                token = EmbedTokenModel(
+                    token=f"emb_{secrets.token_urlsafe(32)}",
+                    workflow_id=workflow_id,
+                    organization_id=organization_id,
+                    created_by=created_by,
+                )
+                session.add(token)
+            else:
+                token.updated_at = datetime.now(UTC)
+            token.allowed_domains = allowed_domains
+            token.settings = settings or {}
+            token.usage_limit = usage_limit
+            token.expires_at = expires_at
+            token.is_active = True
             await session.commit()
-            await session.refresh(embed_token)
-
-            logger.info(
-                f"Created embed token id={embed_token.id} for workflow {workflow_id}"
-            )
-            return embed_token
-
-    async def _token_exists(self, session: AsyncSession, token: str) -> bool:
-        """Check if a token already exists."""
-        result = await session.execute(
-            select(EmbedTokenModel).where(EmbedTokenModel.token == token)
-        )
-        return result.scalar_one_or_none() is not None
+            await session.refresh(token)
+            return token, created
 
     async def get_embed_token_by_token(self, token: str) -> Optional[EmbedTokenModel]:
         """Get an embed token by its token string.
@@ -88,14 +157,20 @@ class EmbedTokenClient(BaseDBClient):
         """
         async with self.async_session() as session:
             result = await session.execute(
-                select(EmbedTokenModel).where(EmbedTokenModel.token == token)
+                select(EmbedTokenModel).where(
+                    EmbedTokenModel.token == token,
+                    EmbedTokenModel.organization_id.in_(OrganizationModel.active_ids()),
+                )
             )
             return result.scalar_one_or_none()
 
     async def get_embed_tokens_by_workflow(
-        self, workflow_id: int, organization_id: int, active_only: bool = True
+        self,
+        workflow_id: int,
+        organization_id: int,
+        active_only: bool = True,
     ) -> List[EmbedTokenModel]:
-        """Get all embed tokens for a workflow.
+        """Get website widget tokens for a workflow.
 
         Args:
             workflow_id: ID of the workflow
@@ -110,80 +185,41 @@ class EmbedTokenClient(BaseDBClient):
                 and_(
                     EmbedTokenModel.workflow_id == workflow_id,
                     EmbedTokenModel.organization_id == organization_id,
+                    EmbedTokenModel.kind == EmbedTokenKind.WIDGET.value,
                 )
             )
 
             if active_only:
-                query = query.where(EmbedTokenModel.is_active == True)
+                query = query.where(EmbedTokenModel.is_active.is_(True))
 
             result = await session.execute(
                 query.order_by(EmbedTokenModel.created_at.desc())
             )
             return result.scalars().all()
 
-    async def update_embed_token(
-        self, token_id: int, organization_id: int, **kwargs
-    ) -> Optional[EmbedTokenModel]:
-        """Update an embed token.
-
-        Args:
-            token_id: ID of the token to update
-            organization_id: ID of the organization (for access control)
-            **kwargs: Fields to update (allowed_domains, settings, is_active, etc.)
-
-        Returns:
-            Updated EmbedTokenModel if found, None otherwise
-        """
+    async def deactivate_workflow_embed_tokens(
+        self,
+        workflow_id: int,
+        organization_id: int,
+    ) -> bool:
+        """Disable active widget secrets, including duplicates from older deployments."""
         async with self.async_session() as session:
-            # First get the token to verify organization
+            if not await self._lock_embed_workflow(
+                session, workflow_id, organization_id
+            ):
+                return False
             result = await session.execute(
-                select(EmbedTokenModel).where(
-                    and_(
-                        EmbedTokenModel.id == token_id,
-                        EmbedTokenModel.organization_id == organization_id,
-                    )
+                update(EmbedTokenModel)
+                .where(
+                    EmbedTokenModel.workflow_id == workflow_id,
+                    EmbedTokenModel.organization_id == organization_id,
+                    EmbedTokenModel.kind == EmbedTokenKind.WIDGET.value,
+                    EmbedTokenModel.is_active.is_(True),
                 )
+                .values(is_active=False, updated_at=datetime.now(UTC))
             )
-            embed_token = result.scalar_one_or_none()
-
-            if not embed_token:
-                return None
-
-            # Update allowed fields
-            allowed_fields = {
-                "allowed_domains",
-                "settings",
-                "is_active",
-                "usage_limit",
-                "expires_at",
-            }
-
-            for field, value in kwargs.items():
-                if field in allowed_fields:
-                    setattr(embed_token, field, value)
-
-            embed_token.updated_at = datetime.now(UTC)
-
             await session.commit()
-            await session.refresh(embed_token)
-
-            logger.info(f"Updated embed token {token_id}")
-            return embed_token
-
-    async def deactivate_embed_token(self, token_id: int, organization_id: int) -> bool:
-        """Deactivate an embed token.
-
-        Args:
-            token_id: ID of the token to deactivate
-            organization_id: ID of the organization
-
-        Returns:
-            True if token was deactivated, False if not found
-        """
-        token = await self.update_embed_token(
-            token_id, organization_id, is_active=False
-        )
-        return token is not None
+            return result.rowcount > 0
 
     async def reserve_embed_token_usage(
         self, token_id: int, organization_id: int
@@ -199,23 +235,9 @@ class EmbedTokenClient(BaseDBClient):
             not exist in the organization or its usage limit is exhausted.
         """
         async with self.async_session() as session:
-            result = await session.execute(
-                update(EmbedTokenModel)
-                .where(
-                    and_(
-                        EmbedTokenModel.id == token_id,
-                        EmbedTokenModel.organization_id == organization_id,
-                        or_(
-                            EmbedTokenModel.usage_limit.is_(None),
-                            EmbedTokenModel.usage_count < EmbedTokenModel.usage_limit,
-                        ),
-                    )
-                )
-                .values(usage_count=EmbedTokenModel.usage_count + 1)
-                .returning(EmbedTokenModel.id)
-            )
+            reserved = await reserve_embed_use(session, token_id, organization_id)
             await session.commit()
-            return result.scalar_one_or_none() is not None
+            return reserved
 
     async def create_embed_session(
         self,
@@ -276,8 +298,14 @@ class EmbedTokenClient(BaseDBClient):
         """
         async with self.async_session() as session:
             result = await session.execute(
-                select(EmbedSessionModel).where(
-                    EmbedSessionModel.session_token == session_token
+                select(EmbedSessionModel)
+                .join(
+                    EmbedTokenModel,
+                    EmbedSessionModel.embed_token_id == EmbedTokenModel.id,
+                )
+                .where(
+                    EmbedSessionModel.session_token == session_token,
+                    EmbedTokenModel.organization_id.in_(OrganizationModel.active_ids()),
                 )
             )
             return result.scalar_one_or_none()
@@ -293,7 +321,10 @@ class EmbedTokenClient(BaseDBClient):
         """
         async with self.async_session() as session:
             result = await session.execute(
-                select(EmbedTokenModel).where(EmbedTokenModel.id == token_id)
+                select(EmbedTokenModel).where(
+                    EmbedTokenModel.id == token_id,
+                    EmbedTokenModel.organization_id.in_(OrganizationModel.active_ids()),
+                )
             )
             return result.scalar_one_or_none()
 
@@ -349,3 +380,119 @@ class EmbedTokenClient(BaseDBClient):
                 else None,
                 "allowed_domains": token.allowed_domains,
             }
+
+    @staticmethod
+    def _share_scope(workflow_id: int, organization_id: int):
+        return and_(
+            EmbedTokenModel.workflow_id == workflow_id,
+            EmbedTokenModel.organization_id == organization_id,
+            EmbedTokenModel.kind == EmbedTokenKind.SHARE.value,
+        )
+
+    async def list_share_links(self, workflow_id: int, organization_id: int):
+        # Opening a session isn't a call. Count only runs that started, excluding
+        # abandoned reservations whose sessions are removed by voice recovery.
+        async with self.async_session() as session:
+            result = await session.execute(
+                select(EmbedTokenModel, func.count(WorkflowRunModel.id))
+                .outerjoin(
+                    EmbedSessionModel,
+                    EmbedSessionModel.embed_token_id == EmbedTokenModel.id,
+                )
+                .outerjoin(
+                    WorkflowRunModel,
+                    and_(
+                        WorkflowRunModel.id == EmbedSessionModel.workflow_run_id,
+                        WorkflowRunModel.workflow_id == workflow_id,
+                        WorkflowRunModel.state != WorkflowRunState.INITIALIZED.value,
+                    ),
+                )
+                .where(self._share_scope(workflow_id, organization_id))
+                .group_by(EmbedTokenModel.id)
+                .order_by(EmbedTokenModel.id.desc())
+            )
+            return result.all()
+
+    async def create_share_link(
+        self,
+        workflow_id: int,
+        organization_id: int,
+        created_by: int,
+        settings: dict,
+        *,
+        authorize_creation: Callable[[], Awaitable[None]],
+    ) -> EmbedTokenModel | None:
+        async with self.async_session() as session:
+            if not await self._lock_embed_workflow(
+                session, workflow_id, organization_id
+            ):
+                return None
+            await authorize_creation()
+            link = EmbedTokenModel(
+                token=secrets.token_urlsafe(24),
+                kind=EmbedTokenKind.SHARE.value,
+                workflow_id=workflow_id,
+                organization_id=organization_id,
+                created_by=created_by,
+                settings=settings,
+            )
+            session.add(link)
+            await session.commit()
+            await session.refresh(link)
+            return link
+
+    async def update_share_link(
+        self,
+        workflow_id: int,
+        organization_id: int,
+        link_id: int,
+        *,
+        settings: dict | None,
+        active: bool | None,
+        validate_owner: Callable[[EmbedTokenModel], Awaitable[None]],
+        validate_logo: Callable[[int, int, str], Awaitable[None]],
+    ) -> EmbedTokenModel | None:
+        async with self.async_session() as session:
+            # Use the same parent-before-link lock order as creation and cleanup.
+            if settings and settings.get("logo_id"):
+                if not await self._lock_embed_workflow(
+                    session, workflow_id, organization_id
+                ):
+                    return None
+                await validate_logo(organization_id, workflow_id, settings["logo_id"])
+            link = await session.scalar(
+                select(EmbedTokenModel)
+                .where(
+                    self._share_scope(workflow_id, organization_id),
+                    EmbedTokenModel.id == link_id,
+                )
+                .with_for_update()
+            )
+            if link is None:
+                return None
+            if active is True:
+                await validate_owner(link)
+            if active is not None:
+                link.is_active = active
+            if settings is not None:
+                # Older clients omit the logo. Only explicit null removes it.
+                if "logo_id" not in settings and (link.settings or {}).get("logo_id"):
+                    settings = {**settings, "logo_id": link.settings["logo_id"]}
+                link.settings = settings
+            link.updated_at = datetime.now(UTC)
+            await session.commit()
+            await session.refresh(link)
+            return link
+
+    async def delete_share_link(
+        self, workflow_id: int, organization_id: int, link_id: int
+    ) -> bool:
+        async with self.async_session() as session:
+            result = await session.execute(
+                delete(EmbedTokenModel).where(
+                    self._share_scope(workflow_id, organization_id),
+                    EmbedTokenModel.id == link_id,
+                )
+            )
+            await session.commit()
+            return result.rowcount > 0
